@@ -23,6 +23,9 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 | **TBA-6** | iOS-Style App Lifecycle (Pauza & Paging na dysk) | Planowany | Automatyczne zamrażanie (`Suspend`) aplikacji w tle po przejściu w tło + zrzucanie stron pamięci (`TTBR0` swap/page-out) na kartę SD (`DeltaFS` / swap) oraz szybkie wznawianie (`Page-in`) |
 | **TBA-7** | **Łatwe portowanie aplikacji z Linuksa** (`POSIX / Linux Compat`) | Planowany | Rozszerzona warstwa `libc`/POSIX w `libdelta` (FD, `stdio`, `mmap`, wątki, gniazda, adapter grafiki/wejścia pod Neutron/DWM) + szablony CMake/Cargo umożliwiające kompilację aplikacji z Linuksa jako `.hsapp` |
 | **TBA-8** | **Receptury kompilowania projektu** (`recipes/` & Build System) | Planowany | Deklaratywne i powtarzalne receptury budowania OS, jądra, bibliotek `.dylib`/`.dkex`, paczek `.hsapp` i portowanych programów na macOS/Linux (jedna komenda od źródeł do gotowego obrazu/paczki) |
+| **TBA-9** | **Guardian** (Firewall, Podpisy `.dkex` & Lekki Antywirus) | Planowany | Ochrona systemu: weryfikacja podpisów kryptograficznych `.dkex`/`.hsapp`, firewall sieciowy spięty z sandboxem oraz lekki skaner antywirusowy i integralności |
+| **TBA-10** | **SDK dla aplikacji hand-made & Kernel Debugger (macOS/Linux)** | Planowany | Kompletne SDK (`delta-sdk` / Neutron) + graficzny **Kernel Debugger** na macOS i Linux przez **Ethernet** (procesy, `.dkex`, `.dylib`, RAM/CPU/dysk na żywo dla `Plus` i `Standard`) |
+| **TBA-11** | **Human-Readable & Maintainable Legacy Refactor** | Planowany | Refaktoryzacja jądra i userlandu pod czytelność dla człowieka (moduły, docstrings, diagramy, eliminacja długich plików i magicznych stałych) dla wieloletniego utrzymania bez AI |
 
 ---
 
@@ -51,8 +54,10 @@ Odświeżenie startu systemu, elastyczności wyświetlania oraz przeprojektowani
 - **Wybór rozdzielczości ekranu:**
   - Dynamiczne przełączanie rozdzielczości w `drv-fb` (poprzez VideoCore IV Mailbox `SET_PHYSICAL_DISPLAY` / `SET_VIRTUAL_BUFFER` + realokacja współdzielonego bufora `Shm`) oraz integracja w **Settings -> Display** i DWM.
   - Predefiniowane tryby (np. `640×480`, `800×480` cyberdeck/PDA, `1024×600`, `1280×720`, `1920×1080`) + automatyczne skalowanie/układ elementów UI oraz zapis wybranej rozdzielczości w `/user/config/os.cfg` (z bezpiecznym fallbackiem przy starcie).
-- **Pulpit (Desktop):**
-  - Czyste, uporządkowane tło (rozjaśniony motyw slate `#131926` / `#1B2336`, akcenty Golden Yellow `#F4B41A` / `#FFD166`), bez przeładowania widżetami.
+- **Pulpit (Desktop) i oprawa wizualna (Kolor, Głębia i Realizm):**
+  - **Koniec ze zbyt minimalistycznym wyglądem:** ikony aplikacji i systemu zyskują **więcej koloru, głębi (depth), wielowarstwowych gradientów, miękkich cieni i realizmu** (subtelna trójwymiarowość i światłocień zamiast płaskich piktogramów).
+  - **Pipeline autorskich assetów (`assets/` -> `.hsapp` / `/system/media/`):** natywne wczytywanie dostarczonych przez twórcę ikon PNG (RGBA 32-bit z kanałem alfa), własnych tapet pulpitu oraz efektów dźwiękowych (`.wav` dla boot chime, kliknięć, powiadomień) bez konieczności ręcznego kodowania pikseli w Ruście.
+  - Czyste tło z autorską tapetą (z paletą spójną z Golden Yellow `#F4B41A` / `#FFD166` i slate `#131926`), bez przeładowania widżetami.
   - **Wyłącznie duży zegar** wyśrodkowany prawie na samej górze ekranu oraz **data bezpośrednio pod zegarem**.
 - **Topbar (widoczny wyłącznie na Pulpicie i przy otwartym Launcherze):**
   - **Usunięcie napisu `CYBERDECK`** z paska górnego oraz interfejsu.
@@ -174,3 +179,46 @@ Ujednolicenie i automatyzacja procesu kompilacji całego systemu operacyjnego, j
   - Jedna komenda narzędziowa (np. `./tools/build_recipe.py <nazwa>` albo subkomenda w `./delta.sh`), która pobiera/buduje wybraną aplikację lub port z Linuksa (współpracując bezpośrednio z **TBA-7**) i od razu umieszcza paczkę w obrazie systemu.
 - **Kryterium akceptacji:**
   - Czyste środowisko Linux/macOS potrafi z pojedynczej receptury zbudować zarówno kompletny obraz testowy `Hollow Star OS+`, jak i co najmniej dwie osobne aplikacje/porty `.hsapp` w pełni powtarzalnie.
+
+---
+
+### TBA-9 — **Guardian** (Firewall, Weryfikator podpisów `.dkex` & Lekki Antywirus) *(Planowany)*
+Lekki, zintegrowany z mikrojądrem podsystem bezpieczeństwa **Guardian**, chroniący urządzenie SBC bez odczuwalnego narzutu na wydajność:
+
+- **Weryfikator podpisów `.dkex` (i `.dylib`/`.hsapp`):**
+  - Kryptograficzne podpisywanie (np. `Ed25519` w `no_std`) rozszerzeń jądra `/system/Library/Extensions/*.dkex/` oraz opcjonalnie bibliotek `.dylib` i paczek `.hsapp`.
+  - Przed załadowaniem `.dkex` przez `init` / kernel Guardian sprawdza podpis względem klucza zaufanego systemu; niepodpisane lub zmodyfikowane `.dkex` są blokowane (z opcjonalnym trybem deweloperskim dla `root`).
+- **Firewall (`Guardian NetFilter`):**
+  - Po wdrożeniu stosu sieciowego (Ethernet/Wi-Fi): reguły filtrowania ruchu przychodzącego i wychodzącego per aplikacja `.hsapp` / port / protokół, powiązane bezpośrednio z uprawnieniami **Sandboxa (TBA-5)** oraz podglądem w Settings.
+- **Lekki antywirus i skaner integralności:**
+  - Skanowanie nowo instalowanych paczek `.hsapp`, plików wrzucanych na `/user` oraz okresowa weryfikacja sum kontrolnych krytycznych plików `/system` (lekkie reguły sygnaturowe + heurystyka podejrzanych uprawnień, działające w tle na niskim priorytecie bez zakłócania UI i audio RT).
+- **Kryterium akceptacji:**
+  - Zmodyfikowany plik `.dkex` zostaje odrzucony przed uruchomieniem, firewall blokuje nieautoryzowany ruch sieciowy aplikacji bez uprawnienia `network`, a skaner Guardiana wykrywa testową sygnaturę/naruszenie integralności.
+
+---
+
+### TBA-10 — **SDK dla deweloperów (aplikacje hand-made) & Graficzny Kernel Debugger przez Ethernet** *(Planowany)*
+Kompletny warsztat programistyczny dla ludzi tworzących aplikacje i sterowniki ręcznie:
+
+- **SDK dla aplikacji hand-made (`sdk/` + `docs/DEVELOPER_GUIDE.md`):**
+  - Zestaw `delta-sdk`: przejrzyste crate'y/nagłówki dla `libdelta`, `Neutron`, zasobów `Assets/`, narzędzie pakujące/walidujące `<App>.hsapp`, gotowe szablony projektów (minimalna apka graficzna, gra, narzędzie CLI, sterownik `.dkex`) oraz czytelna dokumentacja krok po kroku do pisania kodu ręcznie (bez pomocy AI).
+- **Graficzny Kernel Debugger na macOS i Linux przez **Ethernet** (`tools/kdbg-gui` + agent `kdbg` w OS):**
+  - Lekki serwer telemetryczno-debugujący na pokładzie **Hollow Star OS Plus** (SBC) i docelowo **Hollow Star OS Standard** (PC po Ethernecie), nasłuchujący po połączeniu kablowym Ethernet (`UDP`/`TCP` z opcjonalnym auto-wykrywaniem w sieci lokalnej).
+  - **Natywna aplikacja graficzna na macOS i Linux** łącząca się z podpiętym SBC/PC przez Ethernet i wyświetlająca na żywo:
+    - aktywne **procesy i wątki** (PID, UID, stan `Active`/`Suspended`/`PagedOut`, priorytet BeOS `1..=120`),
+    - załadowane rozszerzenia jądra **`.dkex`** oraz biblioteki współdzielone **`.dylib`**,
+    - żywe metryki i wykresy: **zużycie RAM**, **obciążenie CPU** (per rdzeń), **zużycie dysku / I/O (`DeltaFS`, FAT32, swap)** oraz strumień logów jądra/wyjątków w razie awarii.
+- **Kryterium akceptacji:**
+  - Aplikacja deweloperska stworzona z szablonu SDK buduje się jako `.hsapp`, a graficzny debugger uruchomiony na macOS/Linuksie łączy się kablem Ethernet z działającym SBC/QEMU i wyświetla na żywo procesy, `.dkex`, `.dylib` oraz metryki RAM/CPU/dysku.
+
+---
+
+### TBA-11 — **Human-Readable & Maintainable Legacy Refactor** *(Planowany)*
+Świadoma refaktoryzacja bazy kodu przed/po ustabilizowaniu funkcji, aby projekt mógł być samodzielnie utrzymywany i rozwijany przez ludzi na lata (niezależnie od dostępności AI):
+
+- **Czytelna struktura i modularność:**
+  - Rozbicie dużych plików na krótkie, jednozadaniowe moduły o oczywistych nazwach i płaskim zagnieżdżeniu; eliminacja powtórzonej logiki i nieudokumentowanych „magicznych liczb”.
+- **Dokumentacja w kodzie i przewodniki utrzymania (`docs/`):**
+  - Przejrzyste `///` docstrings dla każdego publicznego API, komentarze wyjaśniające nieoczywiste decyzje sprzętowe (`// Dlaczego:`), aktualne diagramy przepływu IPC, pamięci i grafiki oraz checklista testowania i debugowania dla ludzkiego opiekuna projektu.
+- **Kryterium akceptacji:**
+  - Brak przerośniętych modułów bez dokumentacji, 100% przejścia `clippy -D warnings` + testów jednostkowych i QEMU `raspi3b`, oraz kompletna mapa kodu umożliwiająca nowemu programiście zrozumienie ścieżki boot -> kernel -> DWM -> Neutron w jednym przeglądzie dokumentacji.
