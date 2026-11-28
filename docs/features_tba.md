@@ -22,6 +22,7 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 | **TBA-5** | **Sandboxing** aplikacji i izolacja zasobów | Planowany | Capability-based sandbox dla `.hsapp`: uprawnienia z manifestu (`Info.plist`), izolowane kontenery danych, kontrola dostępu do FS/IPC/sieci/urządzeń |
 | **TBA-6** | iOS-Style App Lifecycle (Pauza & Paging na dysk) | Planowany | Automatyczne zamrażanie (`Suspend`) aplikacji w tle po przejściu w tło + zrzucanie stron pamięci (`TTBR0` swap/page-out) na kartę SD (`DeltaFS` / swap) oraz szybkie wznawianie (`Page-in`) |
 | **TBA-7** | **Łatwe portowanie aplikacji z Linuksa** (`POSIX / Linux Compat`) | Planowany | Rozszerzona warstwa `libc`/POSIX w `libdelta` (FD, `stdio`, `mmap`, wątki, gniazda, adapter grafiki/wejścia pod Neutron/DWM) + szablony CMake/Cargo umożliwiające kompilację aplikacji z Linuksa jako `.hsapp` |
+| **TBA-8** | **Receptury kompilowania projektu** (`recipes/` & Build System) | Planowany | Deklaratywne i powtarzalne receptury budowania OS, jądra, bibliotek `.dylib`/`.dkex`, paczek `.hsapp` i portowanych programów na macOS/Linux (jedna komenda od źródeł do gotowego obrazu/paczki) |
 
 ---
 
@@ -160,3 +161,16 @@ Ułatwienie przenoszenia istniejących programów, bibliotek oraz gier open-sour
   - Gotowy skrypt/konfiguracja cross-kompilacji (Cargo target / CMake toolchain file + pakowarka tworząca strukturę `<App>.hsapp/{Assets,exec,icon.png}` oraz domyślny profil sandboxa).
 - **Kryterium akceptacji:**
   - Przeportowanie i uruchomienie wybranego rzeczywistego programu/gry CLI i GUI z Linuksa (C/Rust) jako `.hsapp` na Hollow Star OS+ przy minimalnym nakładzie patchy źródłowych oraz pełnej zgodności z `build-test-image.sh`.
+
+---
+
+### TBA-8 — **Receptury kompilowania projektu** (`recipes/` & Reproducible Build Recipes) *(Planowany)*
+Ujednolicenie i automatyzacja procesu kompilacji całego systemu operacyjnego, jego komponentów oraz portowanych aplikacji przy pomocy powtarzalnych **receptur budowania**:
+
+- **Receptury systemowe (`recipes/system/` / kontener + skrypty wieloplatformowe):**
+  - Gotowe instrukcje/receptury konfiguracji środowiska i kompilacji całego `Hollow Star OS+` na **macOS** i **Linux (Arch/CachyOS, Ubuntu/Debian)** — w tym instalacja zależności, toolchaina Rust `aarch64-unknown-none`, budowa jądra, `init`/`vfsd`/`dwm`, `.dylib`, `.dkex` oraz obrazów pod **Raspberry Pi 3B** i **Zero 2 W** (z opcją powtarzalnego środowiska w kontenerze lub skryptem bootstrapu).
+- **Deklaratywne receptury paczek `.hsapp`, `.dylib`, `.dkex` i portów (`recipes/apps/*.toml` lub `recipe.hs`):**
+  - Lekki system receptur (np. opis źródła/repozytorium, zależności, flagi cross-kompilacji Cargo/CMake/Meson, łatki oraz reguły pakowania do `<App>.hsapp/{Assets,exec,icon.png}` i `Info.plist` sandboxa).
+  - Jedna komenda narzędziowa (np. `./tools/build_recipe.py <nazwa>` albo subkomenda w `./delta.sh`), która pobiera/buduje wybraną aplikację lub port z Linuksa (współpracując bezpośrednio z **TBA-7**) i od razu umieszcza paczkę w obrazie systemu.
+- **Kryterium akceptacji:**
+  - Czyste środowisko Linux/macOS potrafi z pojedynczej receptury zbudować zarówno kompletny obraz testowy `Hollow Star OS+`, jak i co najmniej dwie osobne aplikacje/porty `.hsapp` w pełni powtarzalnie.
