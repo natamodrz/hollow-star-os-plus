@@ -3,6 +3,8 @@
 Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (po `v0.6.0-rc.2`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
+>
+> **Reguła wersjonowania małych poprawek:** przy każdym wdrożeniu drobnej poprawki (np. naprawa klawiatury `bug-no3`, poprawki/bugi graficzne) należy zwiększyć ostatnią liczbę w numerze wersji o `+1` (np. `v0.6.0-rc.2` → `v0.6.0-rc.3` na etapie RC, albo `X.Y.Z` → `X.Y.(Z+1)` po wydaniu pełnej wersji — spójnie w `Cargo.toml`, kodzie/UI oraz `memory/PROJECT_PLUS.md`).
 
 ---
 
