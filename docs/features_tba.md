@@ -5,6 +5,8 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
 > **Reguła wersjonowania małych poprawek:** przy każdym wdrożeniu drobnej poprawki (np. naprawa klawiatury `bug-no3`, poprawki/bugi graficzne) należy zwiększyć ostatnią liczbę w numerze wersji o `+1` (np. `v0.6.0-rc.2` → `v0.6.0-rc.3` na etapie RC, albo `X.Y.Z` → `X.Y.(Z+1)` po wydaniu pełnej wersji — spójnie w `Cargo.toml`, kodzie/UI oraz `memory/PROJECT_PLUS.md`).
+>
+> **Reguła prac wieloetapowych:** jeżeli danego zadania lub funkcji nie da się w całości zaimplementować w jednym prompcie, brakującą część należy dopisać tutaj w `docs/features_tba.md` (w strukturze milestone'ów) i zsynchronizować `memory/PROJECT_PLUS.md`.
 
 ---
 
@@ -13,11 +15,13 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 | Etap | Nazwa | Status | Kluczowy cel |
 | :--- | :--- | :--- | :--- |
 | **TBA-0** | Naprawa klawiatury (`bug-no3`) & Myszka USB HID | Planowany (Priorytet HW) | Działająca klawiatura USB na fizycznym RPi 3B (`drv-kbd` / DWC2) + pełna obsługa myszki (kursor, klikanie, scroll, drag) |
-| **TBA-1** | Nowy Pulpit, Topbar, Dock & Mini-Launcher | Planowany | Pulpit zegar+data, Topbar (menu po prawej, statusy po lewej, brak `CYBERDECK`), Dock LD róg (`3×3` + przypięte), okienkowy Launcher na środku, tryb 1 aplikacji fullscreen, blur i animacje |
+| **TBA-1** | Boot Logo, Wybór Rozdzielczości, Nowy Pulpit, Topbar, Dock & Mini-Launcher | Planowany | **Boot logo** podczas startu, **wybór rozdzielczości**, Pulpit (zegar+data), Topbar (menu po prawej, statusy po lewej, brak `CYBERDECK`), Dock LD róg (`3×3` + przypięte), okienkowy Launcher na środku, tryb 1 aplikacji fullscreen, blur i animacje |
 | **TBA-2** | DWM & Renderowanie GPU (`V3D`) | Planowany | Desktop Window Manager (`dwm`) z akceleracją sprzętową VideoCore IV (`drv-v3d`), sprzętowym blurem, kursorem, kompozycją i animacjami 60 FPS (z fallbackiem CPU pod QEMU) |
-| **TBA-3** | Framework **Neutron** | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (oparty o `.dylib`, `.dkex`, DWM i kontrolki z blurem/animacjami) |
-| **TBA-4** | System Multiuser (`root` & Użytkownicy) | Planowany | Konta `root` (`UID 0`) i użytkowników (`UID >= 1000`), ekran logowania, izolacja `/user/<user>` i uprawnień `Process`/`IPC`/`DeltaFS` |
-| **TBA-5** | iOS-Style App Lifecycle (Pauza & Paging na dysk) | Planowany | Automatyczne zamrażanie (`Suspend`) aplikacji w tle po przejściu w tło + zrzucanie stron pamięci (`TTBR0` swap/page-out) na kartę SD (`DeltaFS` / swap) oraz szybkie wznawianie (`Page-in`) |
+| **TBA-3** | Framework **Neutron** | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (`libneutron.dylib` / `NeutronKit` na bazie `.dylib`, `.dkex`, DWM i kontrolek z blurem/animacjami) |
+| **TBA-4** | System Multiuser (`root` & Użytkownicy) + **Ekran logowania** | Planowany | Konta `root` (`UID 0`) i użytkowników (`UID >= 1000`), pełny graficzny **ekran logowania** po Boot Logo, izolacja `/user/home/<user>` i uprawnień `Process`/`IPC`/`DeltaFS` |
+| **TBA-5** | **Sandboxing** aplikacji i izolacja zasobów | Planowany | Capability-based sandbox dla `.hsapp`: uprawnienia z manifestu (`Info.plist`), izolowane kontenery danych, kontrola dostępu do FS/IPC/sieci/urządzeń |
+| **TBA-6** | iOS-Style App Lifecycle (Pauza & Paging na dysk) | Planowany | Automatyczne zamrażanie (`Suspend`) aplikacji w tle po przejściu w tło + zrzucanie stron pamięci (`TTBR0` swap/page-out) na kartę SD (`DeltaFS` / swap) oraz szybkie wznawianie (`Page-in`) |
+| **TBA-7** | **Łatwe portowanie aplikacji z Linuksa** (`POSIX / Linux Compat`) | Planowany | Rozszerzona warstwa `libc`/POSIX w `libdelta` (FD, `stdio`, `mmap`, wątki, gniazda, adapter grafiki/wejścia pod Neutron/DWM) + szablony CMake/Cargo umożliwiające kompilację aplikacji z Linuksa jako `.hsapp` |
 
 ---
 
@@ -28,19 +32,24 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
 
 - **Naprawa klawiatury USB HID (`drivers/drv-kbd` / DWC2):**
   - Pełna diagnostyka sprzętowa DWC2 na realnym BCM2837 + hubie LAN9514 (m.in. timing `SSPLIT`/`CSPLIT` względem ramek microframe `HFNUM`, obsługa błędów `NYET`/`NAK`/`STALL`, poprawna enumeracja deskryptorów HID Boot & Report Protocol dla klawiatur wielointerfejsowych jak Redragon, odczyt przez przerwania / czyste resetowanie kanałów DMA).
-  - Dodanie czytelnej telemetrii / ekranu diagnostycznego HID (opcjonalnie na `1st Setup` / w terminalu) pozwalającego szybko zweryfikować wykryte urządzenia USB na realnym ekranie HDMI bez podpiętego UART.
+  - Dodanie czytelnej telemetrii / ekranu diagnostycznego HID pozwalającego szybko zweryfikować wykryte urządzenia USB na realnym ekranie HDMI bez podpiętego UART.
 - **Obsługa myszki USB HID (`svc.mouse` / rozszerzenie `drv-kbd` -> `drv-hid`):**
   - Parsowanie raportów HID Boot Mouse / Report Mouse (przyciski lewy/prawy/środkowy, względne `dx`/`dy`, rolka scrolla) przez DWC2 na tym samym hubie LAN9514 i w QEMU (`-device usb-mouse` / `-device usb-tablet`).
   - Nowe lub rozszerzone pakiety IPC w `delta-abi` dla zdarzeń wskaźnika (`PointerEvent`: pozycja/delta, stan przycisków, kółko myszy).
   - Integracja sprzętowego/programowego kursora w kompozytorze / DWM: klikanie ikony Launchera `3×3`, przypiętych aplikacji w Docku, menu `Logo`/`Plik`/`Edycja` w Topbarze oraz interakcja z aplikacjami.
 - **Kryterium akceptacji:**
-  - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU.
+  - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 
 ---
 
-### TBA-1 — Nowy Pulpit, Topbar, Dock & Mini-Launcher *(Planowany)*
-Przeprojektowanie powłoki graficznej (`apps/compositor`, `apps/launcher`, `userland/libdelta-ui`) z dotychczasowego trybu `CYBERDECK` na nowoczesny, czysty interfejs inspirowany desktopem i iOS-owym skupieniem na jednej aplikacji, z dopracowanym efektem **frosted blur** i płynnymi **animacjami**:
+### TBA-1 — Boot Logo, Wybór Rozdzielczości, Nowy Pulpit, Topbar, Dock & Mini-Launcher *(Planowany)*
+Odświeżenie startu systemu, elastyczności wyświetlania oraz przeprojektowanie powłoki graficznej (`apps/compositor`, `apps/launcher`, `drivers/drv-fb`, `userland/libdelta-ui`) na nowoczesny, czysty interfejs z efektem **frosted blur** i płynnymi **animacjami**:
 
+- **Boot Logo (ekran startowy):**
+  - Natychmiast po uruchomieniu `drv-fb` wyświetlenie eleganckiego **Boot Logo** (5-ramienna wklęsło-łukowa gwiazda Hollow Star w kolorze `#F4B41A` / `#FFD166` na tle `#131926`, delikatna animacja rozjaśniania / pasek postępu inicjalizacji usług `init`/`vfsd`/`drv-kbd`) zamiast surowych logów tekstowych, z płynnym przejściem do ekranu logowania / `1st Setup` / Pulpitu.
+- **Wybór rozdzielczości ekranu:**
+  - Dynamiczne przełączanie rozdzielczości w `drv-fb` (poprzez VideoCore IV Mailbox `SET_PHYSICAL_DISPLAY` / `SET_VIRTUAL_BUFFER` + realokacja współdzielonego bufora `Shm`) oraz integracja w **Settings -> Display** i DWM.
+  - Predefiniowane tryby (np. `640×480`, `800×480` cyberdeck/PDA, `1024×600`, `1280×720`, `1920×1080`) + automatyczne skalowanie/układ elementów UI oraz zapis wybranej rozdzielczości w `/user/config/os.cfg` (z bezpiecznym fallbackiem przy starcie).
 - **Pulpit (Desktop):**
   - Czyste, uporządkowane tło (rozjaśniony motyw slate `#131926` / `#1B2336`, akcenty Golden Yellow `#F4B41A` / `#FFD166`), bez przeładowania widżetami.
   - **Wyłącznie duży zegar** wyśrodkowany prawie na samej górze ekranu oraz **data bezpośrednio pod zegarem**.
@@ -58,9 +67,9 @@ Przeprojektowanie powłoki graficznej (`apps/compositor`, `apps/launcher`, `user
 - **Tryb aplikacji — Jedna aplikacja na pełnym ekranie:**
   - Jednocześnie widoczna i aktywna na ekranie może być **tylko 1 aplikacja**.
   - Uruchomiona aplikacja **zakrywa cały ekran** — **ukrywa zarówno Topbar, jak i Dock** (płynne przejście animacją z okna/docka do trybu fullscreen).
-  - Dedykowany skrót systemowy (np. `Super`/`Home` lub określona kombinacja w `svc.desktop`) płynnie zwija aplikację z powrotem na Pulpit (przekazując ją do mechanizmu tła z **TBA-5**).
+  - Dedykowany skrót systemowy (np. `Super`/`Home` lub określona kombinacja w `svc.desktop`) płynnie zwija aplikację z powrotem na Pulpit (przekazując ją do mechanizmu tła z **TBA-6**).
 - **Kryterium akceptacji:**
-  - `./delta.sh ci` + zrzuty QEMU (`screendump`) potwierdzające: brak napisu `CYBERDECK`, właściwy układ Topbara (menu po prawej, statusy po lewej), duży zegar + data na środku góry Pulpitu, Dock w lewym dolnym rogu (`3×3` kostki + przypięte appki), wyśrodkowane małe okno Launchera z blurem oraz pełnoekranowe uruchomienie aplikacji ukrywające Topbar i Dock.
+  - `./delta.sh ci` + zrzuty QEMU (`screendump`) potwierdzające: widoczne Boot Logo przy starcie, możliwość zmiany rozdzielczości z zapisem do konfiguracji, brak napisu `CYBERDECK`, właściwy układ Topbara (menu po prawej, statusy po lewej), duży zegar + data na środku góry Pulpitu, Dock w lewym dolnym rogu (`3×3` kostki + przypięte appki), wyśrodkowane małe okno Launchera z blurem oraz pełnoekranowe uruchomienie aplikacji ukrywające Topbar i Dock.
 
 ---
 
@@ -71,7 +80,7 @@ Wprowadzenie pełnoprawnego **DWM** oraz sprzętowego potoku renderowania GPU dl
   - Sterownik układu **VideoCore IV (`V3D`)** w EL0 (Raspberry Pi 3B / Zero 2 W) z izolowanym mapowaniem rejestrów V3D przez `hal-core` i DTB, kolejką zadań (CL/binning/rendering) oraz współdzielonymi buforami `Shm` / DMA.
   - Warstwa abstrakcji renderera umożliwiająca bezbłędne działanie w **QEMU `raspi3b`** (automatyczny fallback na szybki renderer programowy NEON/CPU, gdy V3D nie jest w pełni emulowane).
 - **Architektura DWM (`apps/dwm` / ewolucja `svc.desktop`):**
-  - Przeniesienie kompozycji warstw (tapeta, duży zegar Pulpitu, Topbar, Dock, okno Launchera, pełnoekranowa powierzchnia aplikacji, modale `F1`, kursor myszy i przejścia) do akcelerowanego potoku **DWM**.
+  - Przeniesienie kompozycji warstw (Boot Logo, ekran logowania, tapeta, duży zegar Pulpitu, Topbar, Dock, okno Launchera, pełnoekranowa powierzchnia aplikacji, modale `F1`, kursor myszy i przejścia) do akcelerowanego potoku **DWM**.
   - Sprzętowe lub hybrydowe **efekty blur (Kawase/box blur)**, alfa-blending, cienie pod mini-oknem Launchera i Dockiem oraz **animacje 60 FPS** (otwieranie Launchera, rozwijanie menu `Plik`/`Edycja`, płynne przejście do trybu fullscreen aplikacji).
   - Integracja z harmonogramem czasu rzeczywistego/Display (`Priority::DISPLAY = 15..25`) zsynchronizowana z `VSync` (`drv-fb`).
 - **Kryterium akceptacji:**
@@ -92,8 +101,8 @@ Stworzenie spójnego, wysokopoziomowego frameworka aplikacyjnego **`Neutron`** (
 
 ---
 
-### TBA-4 — System Multiuser (`root` i standardowi użytkownicy) *(Planowany)*
-Wprowadzenie pełnego modelu wielu użytkowników od mikrojądra po VFS i warstwę graficzną:
+### TBA-4 — System Multiuser (`root` i standardowi użytkownicy) + **Ekran logowania** *(Planowany)*
+Wprowadzenie pełnego modelu wielu użytkowników od mikrojądra po VFS i warstwę graficzną wraz z dedykowanym ekranem logowania:
 
 - **Tożsamość i uprawnienia w Delta Kernel (`kernel/` & `delta-abi`):**
   - Pola `uid: u32`, `gid: u32`, `euid: u32` przypisane do procesów (`Process` / `ThreadControlBlock`) oraz przekazywane w metadanych wiadomości IPC (`IpcMessage` / `SenderInfo`), aby serwery EL0 (`vfsd`, `dwm`, `init`) mogły niezawodnie weryfikować tożsamość klienta bez ufania deklaracjom procesu.
@@ -101,13 +110,29 @@ Wprowadzenie pełnego modelu wielu użytkowników od mikrojądra po VFS i warstw
 - **Konta, sesje i przechowywanie danych (`DeltaFS` + `userland`):**
   - Konto **`root` (`UID 0`)** do zadań administracyjnych oraz **konta użytkowników (`UID >= 1000`)** z własnymi katalogami domowymi (`/user/home/<nazwa>/`, własne ustawienia Docka, notatki, config).
   - Lekka baza kont i skrótów haseł (np. `/system/etc/users.db` lub plik konfiguracyjny w DeltaFS) oraz narzędzia zarządzania kontami w `Terminal.hsapp` / `Settings` (`adduser`, `passwd`, `su`, `whoami`, `id`).
-  - **Ekran logowania (Login UI):** po `1st Setup` lub wylogowaniu / przełączeniu użytkownika w menu `Logo -> Wyloguj / Zmień użytkownika`, okno wyboru profilu i wpisania hasła w spójnej stylistyce Golden Yellow + blur (Neutron).
+- **Ekran logowania (`Login.hsapp` / `dwm` greeter):**
+  - Wyświetlany płynnym przejściem po **Boot Logo** (lub po kliknięciu `Logo -> Wyloguj / Zmień użytkownika`), gdy skonfigurowano konta użytkowników.
+  - Karty/lista profili użytkowników (`root` + standardowi użytkownicy), maskowane pole hasła, obsługa klawiatury i myszki, informacja o błędnym haśle, przyciski zasilania/restartu oraz spójne wykończenie Golden Yellow + **frosted blur** + **animacje** (Neutron).
 - **Kryterium akceptacji:**
-  - Proces zwykłego użytkownika nie może zapisać do `/system` ani do katalogu innego użytkownika bez autoryzacji, logowanie przełącza profil i przypięte aplikacje, a `root` może administrować systemem i ładować `.dkex`.
+  - Proces zwykłego użytkownika nie może zapisać do `/system` ani do katalogu innego użytkownika bez autoryzacji, ekran logowania uwierzytelnia użytkownika i ładuje jego profil/Dock, a `root` może administrować systemem i ładować `.dkex`.
 
 ---
 
-### TBA-5 — Multitasking w stylu iOS: Pauzowanie aplikacji i Paging na dysk *(Planowany)*
+### TBA-5 — **Sandboxing** aplikacji i izolacja zasobów *(Planowany)*
+Wzmocnienie bezpieczeństwa mikrojądra przez ścisłe piaskownice (**sandboxing**) dla każdej uruchamianej aplikacji `.hsapp`:
+
+- **Deklaratywne uprawnienia w `.hsapp` (`Info.plist` / `Capabilities`):**
+  - Każda paczka `.hsapp` deklaruje wymagane uprawnienia (np. `fs.self`, `fs.user_docs`, `fs.system_ro`, `audio`, `network`, `usb`, `spawn`, `admin`).
+  - Domyślnie aplikacje nie mają dostępu do plików innych aplikacji, surowych urządzeń (`svc.sd`, `svc.kbd` raw) ani konfiguracji systemowej — otrzymują wyłącznie własny izolowany katalog danych (np. `/user/home/<user>/.apps/<AppId>/`).
+- **Wymuszanie w mikrojądrze i serwerach (`kernel`, `vfsd`, `dwm`):**
+  - Walidacja capability maski procesu podczas `ServiceLookup`, `PortCall` oraz operacji w `vfsd` (weryfikacja ścieżek po stronie serwera VFS względem `pid`/`uid`/sandbox policy procesu wywołującego).
+  - Monity o zgodę użytkownika w UI (np. jednorazowe pytanie DWM z blurem, gdy aplikacja prosi o dostęp do wybranego pliku spoza piaskownicy lub sieci).
+- **Kryterium akceptacji:**
+  - Zsandboxowana testowa aplikacja `.hsapp` nie może odczytać prywatnych plików innej aplikacji ani zapisać poza własny kontener, a próba nieautoryzowanego `ServiceLookup` / dostępu VFS jest blokowana z kodem odmowy.
+
+---
+
+### TBA-6 — Multitasking w stylu iOS: Pauzowanie aplikacji i Paging na dysk *(Planowany)*
 Ponieważ użytkownik korzysta z **jednej aplikacji fullscreen naraz**, zarządzanie wieloma otwartymi w tle aplikacjami ma działać jak w systemie mobilnym (iOS): maksymalna oszczędność CPU i RAM przy zachowaniu stanu aplikacji:
 
 - **Cykl życia aplikacji (`Active` -> `Suspended` -> `PagedOut` -> `Resumed`):**
@@ -121,3 +146,17 @@ Ponieważ użytkownik korzysta z **jednej aplikacji fullscreen naraz**, zarządz
   - Zamrożone / spage'owane aplikacje zachowują swój stan (otwarte notatki, pozycję w terminalu, wynik gry) i wyświetlają w Docku kropkę/wskaźnik zawieszonej sesji; kliknięcie myszką lub wybór klawiaturą natychmiast przywraca proces do `Foreground`.
 - **Kryterium akceptacji:**
   - Uruchomienie wielu ciężkich aplikacji po kolei na limicie RAM (test QEMU z wymuszonym niskim limitem RAM symulującym 512 MiB / Zero 2 W) bez OOM: aplikacje w tle mają `0%` CPU, ich prywatne strony zwalniają fizyczne ramki PMM na dysk i po powrocie z Docka wznawiają się w dokładnie tym samym stanie.
+
+---
+
+### TBA-7 — **Łatwe portowanie aplikacji z Linuksa** (`POSIX / Linux Compatibility`) *(Planowany)*
+Ułatwienie przenoszenia istniejących programów, bibliotek oraz gier open-source z Linuksa (`aarch64-unknown-linux-*` / kod źródłowy C, C++, Rust) do natywnych paczek `.hsapp`:
+
+- **Rozbudowana warstwa POSIX / `libc` (`userland/libdelta-posix` / `liblibc.dylib`):**
+  - Standaryzacja deskryptorów plików (`open`, `read`, `write`, `close`, `lseek`, `stat`, `readdir`), strumieni `stdio`, alokatora `malloc`/`mmap` (opartego o `VmAllocate`/`VmProtect`), zmiennych środowiskowych, argumentów `argc/argv` i podstawowych wątków/muteksów (`pthread`-compat na wątkach Delta) oraz podstawowego ABI gniazd (`socket`/`connect`/`send`/`recv` po dojściu warstwy sieciowej).
+- **Adaptery multimedialne (SDL-lite / Wayland-FB bridge pod DWM & Neutron):**
+  - Cienka biblioteka zgodności (np. warstwa w stylu mini-SDL2 / bufor pikseli + audio RT + zdarzenia klawiatury i myszki przekładane wprost na `Shm` DWM i `svc.audio`), dzięki której proste gry i programy graficzne z Linuksa można przeportować bez pisania całego UI od zera w `libdelta`.
+- **Narzędzia i poradnik portowania (`docs/PORTING_LINUX.md` + szablon builda):**
+  - Gotowy skrypt/konfiguracja cross-kompilacji (Cargo target / CMake toolchain file + pakowarka tworząca strukturę `<App>.hsapp/{Assets,exec,icon.png}` oraz domyślny profil sandboxa).
+- **Kryterium akceptacji:**
+  - Przeportowanie i uruchomienie wybranego rzeczywistego programu/gry CLI i GUI z Linuksa (C/Rust) jako `.hsapp` na Hollow Star OS+ przy minimalnym nakładzie patchy źródłowych oraz pełnej zgodności z `build-test-image.sh`.

@@ -20,7 +20,7 @@ hollow-star-os-plus/
 │   ├── architecture.md       # Specyfikacja IPC, Shm, capabilities i mikrojądra Delta
 │   ├── scheduler.md          # Projekt planisty inspirowanego BeOS
 │   ├── MILESTONES.md         # Szczegółowy plan i status kamieni milowych M1–M6 oraz v1.0.0
-│   └── features_tba.md       # Planowane etapy TBA-0..5: Klawiatura+Myszka, Pulpit/Dock, DWM+GPU, Neutron, Multiuser, iOS paging
+│   └── features_tba.md       # Planowane etapy TBA-0..7: HID, Boot logo/Rozdzielczość/Pulpit, DWM+GPU, Neutron, Multiuser+Login, Sandbox, iOS paging, Linux porting
 ├── kernel/                   # Delta Kernel (mikrojądro: boot, MMU, Shm, IPC, wątki, scheduler)
 ├── hal/                      # Warstwa abstrakcji sprzętu (łatwe portowanie między SBC)
 │   ├── hal-core/             # Cechy (traits): UART, Timer, IRQ, Mem, Board, DTB parser

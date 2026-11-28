@@ -27,6 +27,7 @@
 - **Safety:** Minimize `unsafe` blocks; every `unsafe` block must have a `// SAFETY:` comment explaining the invariant.
 - **Verification:** Every kernel milestone must boot cleanly and pass smoke tests under `qemu-system-aarch64 -M raspi3b` before testing on physical hardware.
 - **Documentation:** Keep `docs/architecture.md` and `docs/scheduler.md` updated whenever IPC syscalls, memory maps, or scheduling policies change.
+- **Multi-Prompt Scope Rule (`docs/features_tba.md`):** If a requested feature is too large to implement cleanly in a single prompt/turn, break down and append its remaining scope to `docs/features_tba.md` (mirroring the milestone format of `docs/MILESTONES.md`) and update `memory/PROJECT_PLUS.md`.
 
 ## Milestone Roadmap
 - **M1 (Boot & Serial):** EL2 -> EL1 drop, Rust entry point, Mini-UART/PL011 output in QEMU `raspi3b` & real RPi 3B, DTB parsing.
