@@ -15,7 +15,7 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 | **TBA-0** | Naprawa klawiatury (`bug-no3`) & Myszka USB HID | Planowany (Priorytet HW) | Działająca klawiatura USB na fizycznym RPi 3B (`drv-kbd` / DWC2) + pełna obsługa myszki (kursor, klikanie, scroll, drag) |
 | **TBA-1** | Nowy Pulpit, Topbar, Dock & Mini-Launcher | Planowany | Pulpit zegar+data, Topbar (menu po prawej, statusy po lewej, brak `CYBERDECK`), Dock LD róg (`3×3` + przypięte), okienkowy Launcher na środku, tryb 1 aplikacji fullscreen, blur i animacje |
 | **TBA-2** | DWM & Renderowanie GPU (`V3D`) | Planowany | Desktop Window Manager (`dwm`) z akceleracją sprzętową VideoCore IV (`drv-v3d`), sprzętowym blurem, kursorem, kompozycją i animacjami 60 FPS (z fallbackiem CPU pod QEMU) |
-| **TBA-3** | Framework **Cocoa** *(alt. nazwa: **Neutron**)* | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (w stylu OS X Cocoa, oparty o `.dylib`, `.dkex`, DWM i kontrolki z blurem/animacjami) |
+| **TBA-3** | Framework **Neutron** | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (oparty o `.dylib`, `.dkex`, DWM i kontrolki z blurem/animacjami) |
 | **TBA-4** | System Multiuser (`root` & Użytkownicy) | Planowany | Konta `root` (`UID 0`) i użytkowników (`UID >= 1000`), ekran logowania, izolacja `/user/<user>` i uprawnień `Process`/`IPC`/`DeltaFS` |
 | **TBA-5** | iOS-Style App Lifecycle (Pauza & Paging na dysk) | Planowany | Automatyczne zamrażanie (`Suspend`) aplikacji w tle po przejściu w tło + zrzucanie stron pamięci (`TTBR0` swap/page-out) na kartę SD (`DeltaFS` / swap) oraz szybkie wznawianie (`Page-in`) |
 
@@ -79,11 +79,11 @@ Wprowadzenie pełnoprawnego **DWM** oraz sprzętowego potoku renderowania GPU dl
 
 ---
 
-### TBA-3 — Framework **Cocoa** *(alt. nazwa: **Neutron**)* *(Planowany)*
-Stworzenie spójnego, wysokopoziomowego frameworka aplikacyjnego w stylu **OS X Cocoa** (nazwa kodowa **`Neutron`** / `NeutronKit`), zbudowanego na już wdrożonej architekturze Mach (`.dylib`, `dyld`, `.dkex`, `Shm`, `DWM`):
+### TBA-3 — Framework **Neutron** *(Planowany)*
+Stworzenie spójnego, wysokopoziomowego frameworka aplikacyjnego **`Neutron`** (`NeutronKit`), zbudowanego na już wdrożonej architekturze Mach (`.dylib`, `dyld`, `.dkex`, `Shm`, `DWM`):
 
-- **Biblioteka współdzielona `libneutron.dylib` (lub `Cocoa.dylib` / `NeutronKit.dylib`) w `/system/lib/`:**
-  - Dostarcza gotowe prymitywy interfejsu dla aplikacji `.hsapp`: cykl życia aplikacji (`NeutronApp` / `NSApplication`-style runloop podłączony pod zdarzenia klawiatury, myszy i DWM), widoki/warstwy (`NeutronView`), kontrolki (przyciski, listy, pola tekstowe, karty, okna dialogowe z automatycznym **blur** i **animacjami**), zarządzanie menu w Topbarze (`Plik`, `Edycja`, itd.) oraz obsługę schowka/motywów Golden Yellow + Calibri.
+- **Biblioteka współdzielona `libneutron.dylib` (`NeutronKit.dylib`) w `/system/lib/`:**
+  - Dostarcza gotowe prymitywy interfejsu dla aplikacji `.hsapp`: cykl życia aplikacji (`NeutronApp` — pętla zdarzeń podłączona pod klawiaturę, myszkę i DWM), widoki/warstwy (`NeutronView`), kontrolki (przyciski, listy, pola tekstowe, karty, okna dialogowe z automatycznym **blur** i **animacjami**), zarządzanie menu w Topbarze (`Plik`, `Edycja`, itd.) oraz obsługę schowka/motywów Golden Yellow + Calibri.
   - Zamiast duplikować ręczne rysowanie pikseli w każdej aplikacji `.hsapp`, aplikacje linkują się dynamicznie z `/system/lib/libneutron.dylib` przez `dyld`.
 - **Integracja z zasobami `.hsapp` i `Standard Edition`:**
   - Spójny kontrakt ABI/IPC z `delta-abi` i `DWM`, pozwalający docelowo uruchamiać aplikacje Neutron także na `hollow-star-os` (Standard Edition).
@@ -101,7 +101,7 @@ Wprowadzenie pełnego modelu wielu użytkowników od mikrojądra po VFS i warstw
 - **Konta, sesje i przechowywanie danych (`DeltaFS` + `userland`):**
   - Konto **`root` (`UID 0`)** do zadań administracyjnych oraz **konta użytkowników (`UID >= 1000`)** z własnymi katalogami domowymi (`/user/home/<nazwa>/`, własne ustawienia Docka, notatki, config).
   - Lekka baza kont i skrótów haseł (np. `/system/etc/users.db` lub plik konfiguracyjny w DeltaFS) oraz narzędzia zarządzania kontami w `Terminal.hsapp` / `Settings` (`adduser`, `passwd`, `su`, `whoami`, `id`).
-  - **Ekran logowania (Login UI):** po `1st Setup` lub wylogowaniu / przełączeniu użytkownika w menu `Logo -> Wyloguj / Zmień użytkownika`, okno wyboru profilu i wpisania hasła w spójnej stylistyce Golden Yellow + blur (Neutron/Cocoa).
+  - **Ekran logowania (Login UI):** po `1st Setup` lub wylogowaniu / przełączeniu użytkownika w menu `Logo -> Wyloguj / Zmień użytkownika`, okno wyboru profilu i wpisania hasła w spójnej stylistyce Golden Yellow + blur (Neutron).
 - **Kryterium akceptacji:**
   - Proces zwykłego użytkownika nie może zapisać do `/system` ani do katalogu innego użytkownika bez autoryzacji, logowanie przełącza profil i przypięte aplikacje, a `root` może administrować systemem i ładować `.dkex`.
 
