@@ -17,15 +17,16 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 | **TBA-0** | Naprawa klawiatury (`bug-no3`) & Myszka USB HID | Planowany (Priorytet HW) | Działająca klawiatura USB na fizycznym RPi 3B (`drv-kbd` / DWC2) + pełna obsługa myszki (kursor, klikanie, scroll, drag) |
 | **TBA-1** | Boot Logo, Wybór Rozdzielczości, Nowy Pulpit, Topbar, Dock & Mini-Launcher | Planowany | **Boot logo** podczas startu, **wybór rozdzielczości**, Pulpit (zegar+data), Topbar (menu po prawej, statusy po lewej, brak `CYBERDECK`), Dock LD róg (`3×3` + przypięte), okienkowy Launcher na środku, tryb 1 aplikacji fullscreen, blur i animacje |
 | **TBA-2** | DWM & Renderowanie GPU (`V3D`) | Planowany | Desktop Window Manager (`dwm`) z akceleracją sprzętową VideoCore IV (`drv-v3d`), sprzętowym blurem, kursorem, kompozycją i animacjami 60 FPS (z fallbackiem CPU pod QEMU) |
-| **TBA-3** | Framework **Neutron** | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (`libneutron.dylib` / `NeutronKit` na bazie `.dylib`, `.dkex`, DWM i kontrolek z blurem/animacjami) |
+| **TBA-3** | Framework **Neutron** (z **CSS-podobnym** stylowaniem UI) | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (`libneutron.dylib`), w tym projektowanie wyglądu zbliżone do stron WWW (**CSS** layout/kolory/blur/animacje) |
 | **TBA-4** | System Multiuser (`root` & Użytkownicy) + **Ekran logowania** | Planowany | Konta `root` (`UID 0`) i użytkowników (`UID >= 1000`), pełny graficzny **ekran logowania** po Boot Logo, izolacja `/user/home/<user>` i uprawnień `Process`/`IPC`/`DeltaFS` |
 | **TBA-5** | **Sandboxing** aplikacji i izolacja zasobów | Planowany | Capability-based sandbox dla `.hsapp`: uprawnienia z manifestu (`Info.plist`), izolowane kontenery danych, kontrola dostępu do FS/IPC/sieci/urządzeń |
 | **TBA-6** | iOS-Style App Lifecycle (Pauza & Paging na dysk) | Planowany | Automatyczne zamrażanie (`Suspend`) aplikacji w tle po przejściu w tło + zrzucanie stron pamięci (`TTBR0` swap/page-out) na kartę SD (`DeltaFS` / swap) oraz szybkie wznawianie (`Page-in`) |
-| **TBA-7** | **Łatwe portowanie aplikacji z Linuksa** (`POSIX / Linux Compat`) | Planowany | Rozszerzona warstwa `libc`/POSIX w `libdelta` (FD, `stdio`, `mmap`, wątki, gniazda, adapter grafiki/wejścia pod Neutron/DWM) + szablony CMake/Cargo umożliwiające kompilację aplikacji z Linuksa jako `.hsapp` |
+| **TBA-7** | **Łatwe portowanie z Linuksa** + **BusyBox/Toybox & Bash** | Planowany | Rozszerzona warstwa `libc`/POSIX (`libdelta-posix`), port standardowych narzędzi **POSIX (`BusyBox`/`Toybox`, `Bash`)** oraz adaptery UI + szablony CMake/Cargo dla `.hsapp` |
 | **TBA-8** | **Receptury kompilowania projektu** (`recipes/` & Build System) | Planowany | Deklaratywne i powtarzalne receptury budowania OS, jądra, bibliotek `.dylib`/`.dkex`, paczek `.hsapp` i portowanych programów na macOS/Linux (jedna komenda od źródeł do gotowego obrazu/paczki) |
 | **TBA-9** | **Guardian** (Firewall, Podpisy `.dkex` & Lekki Antywirus) | Planowany | Ochrona systemu: weryfikacja podpisów kryptograficznych `.dkex`/`.hsapp`, firewall sieciowy spięty z sandboxem oraz lekki skaner antywirusowy i integralności |
-| **TBA-10** | **SDK dla aplikacji hand-made & Kernel Debugger (macOS/Linux)** | Planowany | Kompletne SDK (`delta-sdk` / Neutron) + graficzny **Kernel Debugger** na macOS i Linux przez **Ethernet** (procesy, `.dkex`, `.dylib`, RAM/CPU/dysk na żywo dla `Plus` i `Standard`) |
+| **TBA-10** | **SDK & Chroniony Hasłem Debugger przez Ethernet (macOS/Linux)** | Planowany | Tworzenie, zdalne wdrażanie i debugowanie aplikacji w układzie `Host SDK (Linux/macOS) <--Ethernet--> Hollow Star OS`, z **logowaniem hasłem administratora** i podglądem procesów/`.dkex`/`.dylib`/RAM/CPU/dysku |
 | **TBA-11** | **Human-Readable & Maintainable Legacy Refactor** | Planowany | Refaktoryzacja jądra i userlandu pod czytelność dla człowieka (moduły, docstrings, diagramy, eliminacja długich plików i magicznych stałych) dla wieloletniego utrzymania bez AI |
+| **TBA-12** | **Aktualizacje OTA** *(Over-The-Air)* | Planowany | Bezpieczne aktualizacje jądra, `/system` i aplikacji przez sieć (Wi-Fi/Ethernet) z podpisami **Guardian** i atomowym rollbackiem w razie błędu rozruchu |
 
 ---
 
@@ -100,6 +101,9 @@ Stworzenie spójnego, wysokopoziomowego frameworka aplikacyjnego **`Neutron`** (
 - **Biblioteka współdzielona `libneutron.dylib` (`NeutronKit.dylib`) w `/system/lib/`:**
   - Dostarcza gotowe prymitywy interfejsu dla aplikacji `.hsapp`: cykl życia aplikacji (`NeutronApp` — pętla zdarzeń podłączona pod klawiaturę, myszkę i DWM), widoki/warstwy (`NeutronView`), kontrolki (przyciski, listy, pola tekstowe, karty, okna dialogowe z automatycznym **blur** i **animacjami**), zarządzanie menu w Topbarze (`Plik`, `Edycja`, itd.) oraz obsługę schowka/motywów Golden Yellow + Calibri.
   - Zamiast duplikować ręczne rysowanie pikseli w każdej aplikacji `.hsapp`, aplikacje linkują się dynamicznie z `/system/lib/libneutron.dylib` przez `dyld`.
+- **Projektowanie aplikacji w stylu WWW / CSS (`Neutron StyleSheets`):**
+  - Możliwość deklaratywnego tworzenia i stylowania interfejsu aplikacji `.hsapp` podobnie jak stron internetowych: arkusze stylów inspirowane **CSS** (`display: flex/grid`, `padding`, `margin`, `gap`, `background` z gradientami, `color`, `border-radius`, `box-shadow`, `backdrop-filter: blur(...)`, `:hover`/`:focus`, `transition` / animacje) oraz lekkie szablony struktury widoków w `Assets/`.
+  - Pozwala błyskawicznie budować spójne, bogate wizualnie aplikacje bez ręcznego liczenia współrzędnych pikseli w Ruście/C.
 - **Integracja z zasobami `.hsapp` i `Standard Edition`:**
   - Spójny kontrakt ABI/IPC z `delta-abi` i `DWM`, pozwalający docelowo uruchamiać aplikacje Neutron także na `hollow-star-os` (Standard Edition).
 - **Kryterium akceptacji:**
@@ -155,17 +159,20 @@ Ponieważ użytkownik korzysta z **jednej aplikacji fullscreen naraz**, zarządz
 
 ---
 
-### TBA-7 — **Łatwe portowanie aplikacji z Linuksa** (`POSIX / Linux Compatibility`) *(Planowany)*
-Ułatwienie przenoszenia istniejących programów, bibliotek oraz gier open-source z Linuksa (`aarch64-unknown-linux-*` / kod źródłowy C, C++, Rust) do natywnych paczek `.hsapp`:
+### TBA-7 — **Łatwe portowanie aplikacji z Linuksa** & **Port BusyBox / Toybox + Bash** (`POSIX / Linux Compat`) *(Planowany)*
+Ułatwienie przenoszenia istniejących programów, bibliotek oraz gier open-source z Linuksa (`aarch64-unknown-linux-*` / kod źródłowy C, C++, Rust) do natywnych paczek `.hsapp` oraz dostarczenie standardowych narzędzi uniksowych w powłoce:
 
 - **Rozbudowana warstwa POSIX / `libc` (`userland/libdelta-posix` / `liblibc.dylib`):**
-  - Standaryzacja deskryptorów plików (`open`, `read`, `write`, `close`, `lseek`, `stat`, `readdir`), strumieni `stdio`, alokatora `malloc`/`mmap` (opartego o `VmAllocate`/`VmProtect`), zmiennych środowiskowych, argumentów `argc/argv` i podstawowych wątków/muteksów (`pthread`-compat na wątkach Delta) oraz podstawowego ABI gniazd (`socket`/`connect`/`send`/`recv` po dojściu warstwy sieciowej).
+  - Standaryzacja deskryptorów plików (`open`, `read`, `write`, `close`, `lseek`, `stat`, `readdir`, potoki `pipe`/`dup2`), strumieni `stdio`, alokatora `malloc`/`mmap` (opartego o `VmAllocate`/`VmProtect`), zmiennych środowiskowych, argumentów `argc/argv` i podstawowych wątków/muteksów (`pthread`-compat na wątkach Delta) oraz podstawowego ABI gniazd (`socket`/`connect`/`send`/`recv` po dojściu warstwy sieciowej).
+- **Port `BusyBox` / `Toybox` oraz `Bash` (standardowe narzędzia POSIX):**
+  - Przeportowanie **`BusyBox`** lub **`Toybox`** (zestaw klasycznych narzędzi POSIX: `ls`, `cp`, `mv`, `rm`, `cat`, `grep`, `sed`, `awk`, `find`, `tar`, `ps`, `top`, `chmod`, `chown`, `kill`, `echo`, itp.) oraz powłoki **`Bash`** (`sh`/`bash` z obsługą potoków, przekierowań i skryptów `.sh`) na warstwę `libdelta-posix`.
+  - Dostępność bezpośrednio w `Terminal.hsapp` oraz dla receptur i skryptów systemowych.
 - **Adaptery multimedialne (SDL-lite / Wayland-FB bridge pod DWM & Neutron):**
   - Cienka biblioteka zgodności (np. warstwa w stylu mini-SDL2 / bufor pikseli + audio RT + zdarzenia klawiatury i myszki przekładane wprost na `Shm` DWM i `svc.audio`), dzięki której proste gry i programy graficzne z Linuksa można przeportować bez pisania całego UI od zera w `libdelta`.
 - **Narzędzia i poradnik portowania (`docs/PORTING_LINUX.md` + szablon builda):**
   - Gotowy skrypt/konfiguracja cross-kompilacji (Cargo target / CMake toolchain file + pakowarka tworząca strukturę `<App>.hsapp/{Assets,exec,icon.png}` oraz domyślny profil sandboxa).
 - **Kryterium akceptacji:**
-  - Przeportowanie i uruchomienie wybranego rzeczywistego programu/gry CLI i GUI z Linuksa (C/Rust) jako `.hsapp` na Hollow Star OS+ przy minimalnym nakładzie patchy źródłowych oraz pełnej zgodności z `build-test-image.sh`.
+  - Działająca powłoka `bash` i podstawowe narzędzia `busybox`/`toybox` w `Terminal.hsapp` (potoki, skrypty, operacje na VFS) oraz przeportowanie wybranego programu/gry CLI i GUI z Linuksa jako `.hsapp` na Hollow Star OS+ przy pełnej zgodności z `build-test-image.sh`.
 
 ---
 
@@ -197,19 +204,20 @@ Lekki, zintegrowany z mikrojądrem podsystem bezpieczeństwa **Guardian**, chron
 
 ---
 
-### TBA-10 — **SDK dla deweloperów (aplikacje hand-made) & Graficzny Kernel Debugger przez Ethernet** *(Planowany)*
-Kompletny warsztat programistyczny dla ludzi tworzących aplikacje i sterowniki ręcznie:
+### TBA-10 — **SDK (tworzenie + zdalne debugowanie aplikacji) & Chroniony Hasłem Kernel Debugger przez Ethernet (macOS/Linux)** *(Planowany)*
+Kompletny warsztat programistyczny w topologii **`Komputer Host z SDK (Linux / macOS) <=== Ethernet ===> Urządzenie z Hollow Star OS (Plus SBC / Standard PC)`**:
 
-- **SDK dla aplikacji hand-made (`sdk/` + `docs/DEVELOPER_GUIDE.md`):**
-  - Zestaw `delta-sdk`: przejrzyste crate'y/nagłówki dla `libdelta`, `Neutron`, zasobów `Assets/`, narzędzie pakujące/walidujące `<App>.hsapp`, gotowe szablony projektów (minimalna apka graficzna, gra, narzędzie CLI, sterownik `.dkex`) oraz czytelna dokumentacja krok po kroku do pisania kodu ręcznie (bez pomocy AI).
-- **Graficzny Kernel Debugger na macOS i Linux przez **Ethernet** (`tools/kdbg-gui` + agent `kdbg` w OS):**
-  - Lekki serwer telemetryczno-debugujący na pokładzie **Hollow Star OS Plus** (SBC) i docelowo **Hollow Star OS Standard** (PC po Ethernecie), nasłuchujący po połączeniu kablowym Ethernet (`UDP`/`TCP` z opcjonalnym auto-wykrywaniem w sieci lokalnej).
-  - **Natywna aplikacja graficzna na macOS i Linux** łącząca się z podpiętym SBC/PC przez Ethernet i wyświetlająca na żywo:
+- **SDK dla aplikacji hand-made & zdalny workflow po Ethernecie (`sdk/` + `docs/DEVELOPER_GUIDE.md`):**
+  - Zestaw `delta-sdk`: przejrzyste crate'y/nagłówki dla `libdelta`, `Neutron` (w tym arkusze stylów CSS), zasobów `Assets/`, narzędzie pakujące/walidujące `<App>.hsapp`, gotowe szablony projektów (apka Neutron, gra, narzędzie POSIX/CLI, sterownik `.dkex`) oraz czytelna dokumentacja dla ludzi.
+  - **Tworzenie i debugowanie aplikacji bezpośrednio z SDK przez Ethernet:** po skompilowaniu `.hsapp` na hoście (Linux/macOS), SDK wysyła paczkę przez Ethernet prosto na podpięte urządzenie z Hollow Star OS, uruchamia ją w izolowanym trybie deweloperskim i strumieniuje na hosta logi `stdout`/`stderr`, ślady wywołań IPC/syscalli, błędy stron/wyjątki i użycie pamięci testowanej aplikacji.
+- **Graficzny Kernel Debugger na macOS i Linux przez Ethernet z logowaniem administratora (`tools/kdbg-gui` + agent `kdbg` w OS):**
+  - **Obowiązkowe zabezpieczenie hasłem administratora:** dostęp do agenta `kdbg` / zdalnego wdrażania SDK wymaga **zalogowania się hasłem ustalonym przez administratora systemu (`root`/admin)** na urządzeniu docelowym (uwierzytelnianie wyzwaniem kryptograficznym / szyfrowana sesja, z możliwością całkowitego wyłączenia zdalnego debuggera w Settings i pod nadzorem `Guardian`). Niezalogowane połączenia po Ethernecie są odrzucane natychmiast.
+  - **Natywna aplikacja graficzna na macOS i Linux** po zalogowaniu wyświetla na żywo:
     - aktywne **procesy i wątki** (PID, UID, stan `Active`/`Suspended`/`PagedOut`, priorytet BeOS `1..=120`),
     - załadowane rozszerzenia jądra **`.dkex`** oraz biblioteki współdzielone **`.dylib`**,
-    - żywe metryki i wykresy: **zużycie RAM**, **obciążenie CPU** (per rdzeń), **zużycie dysku / I/O (`DeltaFS`, FAT32, swap)** oraz strumień logów jądra/wyjątków w razie awarii.
+    - żywe metryki i wykresy: **zużycie RAM**, **obciążenie CPU** (per rdzeń), **zużycie dysku / I/O (`DeltaFS`, FAT32, swap)**, logi jądra oraz panel uruchamiania/zatrzymywania/debugowania aplikacji z SDK.
 - **Kryterium akceptacji:**
-  - Aplikacja deweloperska stworzona z szablonu SDK buduje się jako `.hsapp`, a graficzny debugger uruchomiony na macOS/Linuksie łączy się kablem Ethernet z działającym SBC/QEMU i wyświetla na żywo procesy, `.dkex`, `.dylib` oraz metryki RAM/CPU/dysku.
+  - Bez poprawnego hasła administratora połączenie z hosta zostaje odrzucone; po zalogowaniu w aplikacji graficznej na macOS/Linuksie host przez Ethernet wysyła i uruchamia aplikację `.hsapp` z SDK, odbiera jej logi debugowe oraz wyświetla na żywo procesy, `.dkex`, `.dylib` i metryki RAM/CPU/dysku.
 
 ---
 
@@ -222,3 +230,16 @@ Kompletny warsztat programistyczny dla ludzi tworzących aplikacje i sterowniki 
   - Przejrzyste `///` docstrings dla każdego publicznego API, komentarze wyjaśniające nieoczywiste decyzje sprzętowe (`// Dlaczego:`), aktualne diagramy przepływu IPC, pamięci i grafiki oraz checklista testowania i debugowania dla ludzkiego opiekuna projektu.
 - **Kryterium akceptacji:**
   - Brak przerośniętych modułów bez dokumentacji, 100% przejścia `clippy -D warnings` + testów jednostkowych i QEMU `raspi3b`, oraz kompletna mapa kodu umożliwiająca nowemu programiście zrozumienie ścieżki boot -> kernel -> DWM -> Neutron w jednym przeglądzie dokumentacji.
+
+---
+
+### TBA-12 — **Aktualizacje OTA** *(Over-The-Air System & App Updates)* *(Planowany)*
+Mechanizm bezpiecznych aktualizacji systemu i aplikacji przez sieć (Ethernet / Wi-Fi) bez wyjmowania karty microSD:
+
+- **Klient OTA i kanały aktualizacji (`apps/updater` / Settings -> System Update):**
+  - Sprawdzanie manifestu nowej wersji (`vX.Y.Z`, `testing` vs `main`) ze skonfigurowanego źródła (np. GitHub Releases lub własny serwer OTA) oraz pobieranie paczki delta/pełnej przez sieć.
+- **Weryfikacja Guardian + Atomowa aktualizacja z Rollbackiem:**
+  - Każda pobrana paczka OTA (`kernel8.img`, `/system` z `.dylib`/`.dkex`/systemowymi `.hsapp`) musi przejść weryfikację podpisu kryptograficznego **Guardian (TBA-9)** przed zapisem.
+  - Atomowa podmiana plików (kopia zapasowa poprzedniego jądra `kernel8.bak` / migawka lub slot A/B na `/boot` i `/system`) z automatycznym powrotem (rollback) do poprzedniej wersji, jeśli nowy system nie przejdzie self-checku po restarcie.
+- **Kryterium akceptacji:**
+  - System pobiera podpisaną testową aktualizację OTA po sieci, weryfikuje podpis w Guardianie, aktualizuje wersję z zachowaniem danych w `/user`, a niepodpisana paczka jest odrzucana bez modyfikacji `/boot` ani `/system`.
