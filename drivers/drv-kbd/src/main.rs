@@ -321,6 +321,10 @@ struct Dwc2Host {
     dma_bus_offset: u32,
     /// `HCINT0` captured by the last channel halt (error / NAK / timeout) for diagnostics.
     last_hcint: core::cell::Cell<u32>,
+    /// Control stage of the last transfer: `0x10` SETUP, `0x20 + n` data packet `n`, `0x30` status.
+    last_stage: core::cell::Cell<u8>,
+    /// Split phase of the last transfer: `0` none, `1` SSPLIT, `2` CSPLIT.
+    last_split: core::cell::Cell<u8>,
     diag: DiagLog,
     probe_runs: u32,
     /// DMA bus alias that produced a valid root descriptor (tried first on re-probes).
@@ -344,6 +348,8 @@ impl Dwc2Host {
             dma_va,
             dma_bus_offset: 0,
             last_hcint: core::cell::Cell::new(0),
+            last_stage: core::cell::Cell::new(0),
+            last_split: core::cell::Cell::new(0),
             diag: DiagLog::new(),
             probe_runs: 0,
             good_alias: None,
@@ -605,6 +611,7 @@ impl Dwc2Host {
         let tsiz = (pid << 29) | (pktcnt << 19) | len32;
 
         if hub_addr == 0 {
+            self.last_split.set(0);
             for _ in 0..XACT_RETRIES {
                 let h = self.run_ch0(hcchar, 0, tsiz, CTRL_TIMEOUT_MS, false);
                 if (h & HCINT_XFERCOMP) != 0 {
@@ -649,6 +656,7 @@ impl Dwc2Host {
         let periodic = ep_type == EPTYPE_INTR;
 
         if hub_addr == 0 {
+            self.last_split.set(0);
             let timeout = if periodic {
                 INTR_TIMEOUT_MS
             } else {
@@ -702,6 +710,7 @@ impl Dwc2Host {
             if !periodic && Self::now_ms() >= deadline {
                 return Err(self.last_hcint.get() | HCINT_NAK);
             }
+            self.last_split.set(1);
             let h = self.run_ch0(hcchar, splt, tsiz, SPLIT_TIMEOUT_MS, false);
             if (h & HCINT_XFERCOMP) != 0 {
                 return Ok(());
@@ -727,6 +736,7 @@ impl Dwc2Host {
                 continue 'start;
             }
             for _ in 0..256 {
+                self.last_split.set(2);
                 let h = self.run_ch0(
                     hcchar,
                     splt | HCSPLT_COMPSPLT,
@@ -806,6 +816,7 @@ impl Dwc2Host {
         data_in: Option<&mut [u8]>,
     ) -> Result<usize, ()> {
         // SETUP stage
+        self.last_stage.set(0x10);
         self.xfer_out(
             dev_addr,
             0,
@@ -824,7 +835,10 @@ impl Dwc2Host {
         if dir_in && let Some(buf) = data_in {
             let mut pid = PID_DATA1;
             let step = usize::from(mps.max(8));
+            let mut pkt_no = 0u8;
             while total_in < buf.len() {
+                self.last_stage.set(0x20 + pkt_no.min(15));
+                pkt_no = pkt_no.saturating_add(1);
                 let chunk_end = (total_in + step).min(buf.len());
                 let n = match self.xfer_in(
                     dev_addr,
@@ -851,6 +865,7 @@ impl Dwc2Host {
                 };
             }
             // Status OUT ZLP
+            self.last_stage.set(0x30);
             let _ = self.xfer_out(
                 dev_addr,
                 0,
@@ -864,6 +879,7 @@ impl Dwc2Host {
             );
         } else {
             // Status IN ZLP
+            self.last_stage.set(0x30);
             let mut empty = [0u8; 0];
             let _ = self.xfer_in(
                 dev_addr,
@@ -968,8 +984,25 @@ impl Dwc2Host {
         if h == 0 {
             l.s("timeout");
         } else {
-            l.s("hcint=0x").hex(h, 3).s(" ").s(hcint_name(h));
+            l.s("0x").hex(h, 3).s(" ").s(hcint_name(h));
         }
+        match self.last_stage.get() {
+            0x10 => {
+                l.s(" @setup");
+            }
+            0x30 => {
+                l.s(" @status");
+            }
+            st if st >= 0x20 => {
+                l.s(" @data").dec(u32::from(st - 0x20));
+            }
+            _ => {}
+        }
+        l.s(match self.last_split.get() {
+            1 => "/ss",
+            2 => "/cs",
+            _ => "",
+        });
         self.diag.push(&l);
     }
 
@@ -1320,6 +1353,26 @@ impl Dwc2Host {
         hub_addr: u8,
         hub_port: u8,
     ) -> bool {
+        // Like Linux/Windows: read the 9-byte configuration header first, then exactly
+        // `wTotalLength`. Asking for 256 bytes made some receivers (e.g. 3151:3020) end the data
+        // stage on a full packet without a ZLP, so every further IN was NAKed forever.
+        let mut hdr = [0u8; 9];
+        match self.control_transfer(
+            dev_addr,
+            ep0_mps,
+            low_speed,
+            hub_addr,
+            hub_port,
+            [0x80, 0x06, 0x00, 0x02, 0x00, 0x00, 9, 0x00],
+            Some(&mut hdr),
+        ) {
+            Ok(n) if n >= 4 && hdr[1] == 0x02 => {}
+            _ => {
+                self.log_fail("   GET_CONFIG(9)");
+                return false;
+            }
+        }
+        let total = usize::from(u16::from_le_bytes([hdr[2], hdr[3]])).clamp(9, 256);
         let mut cfg = [0u8; 256];
         let Ok(cfg_len) = self.control_transfer(
             dev_addr,
@@ -1327,10 +1380,23 @@ impl Dwc2Host {
             low_speed,
             hub_addr,
             hub_port,
-            [0x80, 0x06, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01],
-            Some(&mut cfg),
+            [
+                0x80,
+                0x06,
+                0x00,
+                0x02,
+                0x00,
+                0x00,
+                (total & 0xFF) as u8,
+                (total >> 8) as u8,
+            ],
+            Some(&mut cfg[..total]),
         ) else {
-            self.log_fail("   GET_CONFIG");
+            let mut l = Line::new("   GET_CONFIG(");
+            l.dec(total as u32).s(")");
+            let t = l.buf;
+            let n = l.len;
+            self.log_fail(core::str::from_utf8(&t[..n]).unwrap_or(""));
             return false;
         };
 

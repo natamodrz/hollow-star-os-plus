@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.7-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.8-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -67,6 +67,7 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
   - ✅ Log z RPi 3B potwierdził poprawkę *babble*: root HS, hub LAN9514 `0424:9514` (`mps0=64`) odczytany z aliasem `0xC000_0000`; następny błąd: `SET_CONFIGURATION` huba (timeout / `XACTERR`).
   - ✅ Przepisana obsługa kanału DWC2 jak w Linux `dwc2`: limity czasu w ms (zamiast liczników pętli), czekanie na `CHHLTD`, NAK nie przerywa transferów kontrolnych (kontroler ponawia sam), 3 ponowienia przy `XACTERR`/timeout, `OddFrm` dla transferów okresowych, burst INCR4, poprawiona maszyna stanów SSPLIT/CSPLIT; log dekoduje przyczyny (`timeout`, `XACTERR`, `STALL`, …).
   - ✅ Zdjęcia z `v0.7.6`: hub skonfigurowany (`5 ports HS`, `p1` = Ethernet `0424:EC00`), urządzenie FS na `p5` (split) odpowiada na deskryptor 8 B, ale `GET_CONFIG` kończył się NAK → `v0.7.7-rc.3`: NAK w transferach kontrolnych przez split ponawiany przez 500 ms (co mikroramkę) zamiast 64 szybkich prób.
+  - ✅ Zdjęcia z `v0.7.7`: urządzenie na `p5` w pełni rozpoznane — `3151:3020` (odbiornik 2,4 GHz YiChip, `mps0=64`), ale `GET_CONFIG` (256 B) stale kończył się NAK → `v0.7.8-rc.3`: deskryptor konfiguracji czytany dwuetapowo (9 B nagłówka, potem dokładnie `wTotalLength`, jak Linux/Windows); log pokazuje etap (`@setup`/`@dataN`/`@status`) i fazę split (`/ss`/`/cs`).
   - ⏳ Kolejne zdjęcie logu / potwierdzenie działania klawiatury i myszy na RPi 3B.
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
