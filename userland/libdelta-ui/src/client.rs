@@ -8,6 +8,17 @@ use crate::delta_abi::{
 };
 use crate::gfx::{Canvas, FB_H, FB_W};
 
+/// Unified input event delivered by the compositor (`MSG_DESKTOP_POLL_KEY`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputEvent {
+    /// Keyboard key / Topbar menu action (`KeyCode`, character or action id).
+    Key(KeyCode, u8),
+    /// Pointer button press at screen coordinates (`buttons` = `pointer_btn` bits that went down).
+    Click { x: i32, y: i32, buttons: u8 },
+    /// Mouse wheel step (positive = scroll up).
+    Scroll(i8),
+}
+
 pub struct DesktopClient {
     port_cap: usize,
     shm_id: u64,
@@ -114,7 +125,21 @@ impl DesktopClient {
     }
 
     /// Polls one unified keyboard event (`svc.kbd`) from the compositor.
+    ///
+    /// Legacy keyboard-only API: mouse clicks are dropped and wheel steps are translated to
+    /// [`KeyCode::Up`] / [`KeyCode::Down`] so list-based apps scroll without changes.
+    /// Use [`Self::poll_event`] to receive pointer clicks with coordinates.
     pub fn poll_key(&self) -> Option<(KeyCode, u8)> {
+        match self.poll_event()? {
+            InputEvent::Key(code, ch) => Some((code, ch)),
+            InputEvent::Scroll(d) if d > 0 => Some((KeyCode::Up, 0)),
+            InputEvent::Scroll(d) if d < 0 => Some((KeyCode::Down, 0)),
+            _ => None,
+        }
+    }
+
+    /// Polls one unified input event (keyboard, pointer click or wheel) from the compositor.
+    pub fn poll_event(&self) -> Option<InputEvent> {
         let req = pack_msg(MSG_DESKTOP_POLL_KEY, &DesktopPacket::empty());
         let mut reply = IpcMessage::new(0);
         libdelta::port_call(self.port_cap, &req, &mut reply).ok()?;
@@ -122,11 +147,18 @@ impl DesktopClient {
             return None;
         }
         let pkt = unpack_msg::<DesktopPacket>(&reply)?;
-        let code = KeyCode::from_u8(pkt.key_kind);
-        if code == KeyCode::None {
-            None
-        } else {
-            Some((code, pkt.key_ch))
+        match KeyCode::from_u8(pkt.key_kind) {
+            KeyCode::None => None,
+            KeyCode::PointerClick => {
+                let (x, y) = pkt.pointer_xy();
+                Some(InputEvent::Click {
+                    x: x as i32,
+                    y: y as i32,
+                    buttons: pkt.key_ch,
+                })
+            }
+            KeyCode::Scroll => Some(InputEvent::Scroll(pkt.key_ch as i8)),
+            code => Some(InputEvent::Key(code, pkt.key_ch)),
         }
     }
 

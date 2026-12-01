@@ -6,13 +6,15 @@ pub extern crate libdelta;
 pub use libdelta::delta_abi;
 
 pub mod client;
+pub mod cursor;
 pub mod fx;
 pub mod gfx;
 pub mod i18n;
 pub mod icons;
 pub mod ubuntu;
 
-pub use client::DesktopClient;
+pub use client::{DesktopClient, InputEvent};
+pub use cursor::{CursorSprite, PointerTracker, PointerUpdate};
 pub use fx::{
     ArcSharpStyle, CornerStyle, Rect, blur_rounded_panel, draw_soft_shadow, ease_in_out_quad,
     ease_out_cubic, lerp_color,

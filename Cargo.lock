@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "board-raspi02w"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "board-raspi3b",
  "hal-core",
@@ -12,14 +12,14 @@ dependencies = [
 
 [[package]]
 name = "board-raspi3b"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "hal-core",
 ]
 
 [[package]]
 name = "compositor"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -27,57 +27,57 @@ dependencies = [
 
 [[package]]
 name = "delta-abi"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 
 [[package]]
 name = "dkex-diag"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-audio"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-fb"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-kbd"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-sd"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-uart"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "hal-core"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 
 [[package]]
 name = "hello-app"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "hollow-star-app"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -93,14 +93,14 @@ dependencies = [
 
 [[package]]
 name = "init"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "kernel"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "board-raspi02w",
  "board-raspi3b",
@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-app"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -118,21 +118,21 @@ dependencies = [
 
 [[package]]
 name = "libdelta"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "delta-abi",
 ]
 
 [[package]]
 name = "libdelta-ui"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "setup-app"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -140,14 +140,14 @@ dependencies = [
 
 [[package]]
 name = "shell"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "terminal-app"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "vfs-server"
-version = "0.6.1-rc.3"
+version = "0.7.0-rc.3"
 dependencies = [
  "libdelta",
 ]

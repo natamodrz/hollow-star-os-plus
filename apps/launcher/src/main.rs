@@ -12,14 +12,16 @@
 //!   - Right: time & date, battery level, Wi-Fi/Ethernet (`<..>`), Bluetooth.
 //! - **Dock** in the **bottom-left corner** with frosted glass blur: `[★ Start]` + `{pinned apps}`.
 //! - **Start Window** opens **centered in a small frosted-blur window** with smooth animation.
+//! - **Mouse:** left-click Dock slots / Start tiles to open, right-click a Start tile to pin/unpin,
+//!   click outside the Start window to close it.
 
-use libdelta_ui::delta_abi::{KeyCode, SVC_VFS};
+use libdelta_ui::delta_abi::{KeyCode, SVC_VFS, pointer_btn};
 use libdelta_ui::gfx::{
     ACCENT_AMBER, ACCENT_YELLOW, BAR_H, BG, BORDER, CYAN, Canvas, MUTED, PANEL, PANEL_ALT, TEXT,
 };
 use libdelta_ui::{
-    ArcSharpStyle, BufWriter, CornerStyle, DesktopClient, IconKind, Lang, OsConfig, Rect,
-    draw_launcher_grid_icon, draw_rich_icon, ease_out_cubic, measure_ubuntu, sleep_ms, tr,
+    ArcSharpStyle, BufWriter, CornerStyle, DesktopClient, IconKind, InputEvent, Lang, OsConfig,
+    Rect, draw_launcher_grid_icon, draw_rich_icon, ease_out_cubic, measure_ubuntu, sleep_ms, tr,
 };
 
 struct AppEntry {
@@ -203,9 +205,24 @@ fn delta_main() -> usize {
             continue;
         }
 
-        let Some((key, ch)) = desktop.poll_key() else {
-            sleep_ms(16);
-            continue;
+        let (key, ch) = match desktop.poll_event() {
+            None => {
+                sleep_ms(16);
+                continue;
+            }
+            Some(InputEvent::Key(key, ch)) => (key, ch),
+            Some(InputEvent::Scroll(_)) => continue,
+            Some(InputEvent::Click { x, y, buttons }) => {
+                match handle_click(&mut desktop, &mut state, blur_shm, vfs, x, y, buttons) {
+                    ClickResult::Launched => {
+                        cleanup_blur(blur_shm);
+                        return 0;
+                    }
+                    ClickResult::Redraw => dirty = true,
+                    ClickResult::Ignored => {}
+                }
+                continue;
+            }
         };
 
         if key == KeyCode::MenuAction {
@@ -335,13 +352,8 @@ fn delta_main() -> usize {
                     dirty = true;
                 }
                 KeyCode::Char if ch == b'p' || ch == b'P' => {
-                    let bit = 1u32 << state.launcher_sel;
-                    state.cfg.pinned_mask ^= bit;
-                    state.cfg.save_to_vfs(vfs);
-                    let count = state.dock_item_count();
-                    if state.dock_sel >= count {
-                        state.dock_sel = count - 1;
-                    }
+                    let sel = state.launcher_sel;
+                    toggle_pin(&mut state, vfs, sel);
                     dirty = true;
                 }
                 KeyCode::Enter => {
@@ -357,6 +369,75 @@ fn delta_main() -> usize {
                 _ => {}
             },
         }
+    }
+}
+
+enum ClickResult {
+    Ignored,
+    Redraw,
+    Launched,
+}
+
+fn handle_click(
+    desktop: &mut DesktopClient,
+    state: &mut DesktopUiState,
+    blur_shm: Option<(u64, usize)>,
+    vfs: usize,
+    x: i32,
+    y: i32,
+    buttons: u8,
+) -> ClickResult {
+    let (w, h) = (desktop.canvas.width as i32, desktop.canvas.height as i32);
+
+    if state.focus == FocusArea::StartWindow {
+        if let Some(idx) = start_cell_at(w, h, x, y) {
+            state.launcher_sel = idx;
+            if buttons & pointer_btn::RIGHT != 0 {
+                toggle_pin(state, vfs, idx);
+                return ClickResult::Redraw;
+            }
+            if buttons & pointer_btn::LEFT != 0 {
+                launch_app(desktop, state, blur_shm, idx);
+                return ClickResult::Launched;
+            }
+            return ClickResult::Ignored;
+        }
+        if start_window_rect(w, h, 255).contains(x, y) {
+            return ClickResult::Ignored;
+        }
+        // Click outside the Start window closes it (and may still hit a Dock slot below).
+        animate_start_window(desktop, state, blur_shm, false);
+        state.focus = FocusArea::Dock;
+        if dock_slot_at(state, w, h, x, y).is_none() {
+            return ClickResult::Redraw;
+        }
+    }
+
+    let Some(slot) = dock_slot_at(state, w, h, x, y) else {
+        return ClickResult::Ignored;
+    };
+    if buttons & pointer_btn::LEFT == 0 {
+        return ClickResult::Ignored;
+    }
+    state.dock_sel = slot;
+    if slot == 0 {
+        state.focus = FocusArea::StartWindow;
+        animate_start_window(desktop, state, blur_shm, true);
+        return ClickResult::Redraw;
+    }
+    if let Some(app_idx) = state.dock_app_at(slot) {
+        launch_app(desktop, state, blur_shm, app_idx);
+        return ClickResult::Launched;
+    }
+    ClickResult::Redraw
+}
+
+fn toggle_pin(state: &mut DesktopUiState, vfs: usize, idx: usize) {
+    state.cfg.pinned_mask ^= 1u32 << idx;
+    state.cfg.save_to_vfs(vfs);
+    let count = state.dock_item_count();
+    if state.dock_sel >= count {
+        state.dock_sel = count - 1;
     }
 }
 
@@ -601,20 +682,56 @@ fn month_name(lang: Lang, m: u8) -> &'static str {
     }
 }
 
+const DOCK_ICON: i32 = 34;
+const DOCK_GAP: i32 = 10;
+const DOCK_DIV_W: i32 = 12;
+const DOCK_PAD_X: i32 = 12;
+const DOCK_H: i32 = 52;
+
+/// Dock frame rectangle for a `w x h` screen.
+fn dock_rect(state: &DesktopUiState, h: i32) -> Rect {
+    let (_, pin_count) = state.pinned_indices();
+    let slots = 1 + pin_count as i32;
+    let div_w = if pin_count > 0 { DOCK_DIV_W } else { 0 };
+    let dock_w = DOCK_PAD_X * 2 + slots * DOCK_ICON + (slots - 1) * DOCK_GAP + div_w;
+    let dock_y = (h - DOCK_H - 6).max(BAR_H as i32 + 20);
+    Rect::new(6, dock_y, dock_w, DOCK_H)
+}
+
+/// Left X of Dock slot `slot` (`0` = Start, `1..` = pinned apps).
+fn dock_slot_x(dock: Rect, slot: usize) -> i32 {
+    let base = dock.x + DOCK_PAD_X;
+    if slot == 0 {
+        base
+    } else {
+        base + DOCK_ICON + DOCK_GAP + DOCK_DIV_W + (slot as i32 - 1) * (DOCK_ICON + DOCK_GAP)
+    }
+}
+
+/// Dock slot under screen point `(x, y)`.
+fn dock_slot_at(state: &DesktopUiState, _w: i32, h: i32, x: i32, y: i32) -> Option<usize> {
+    let dock = dock_rect(state, h);
+    if !dock.contains(x, y) {
+        return None;
+    }
+    (0..state.dock_item_count()).find(|&slot| {
+        let sx = dock_slot_x(dock, slot);
+        x >= sx - DOCK_GAP / 2 && x < sx + DOCK_ICON + DOCK_GAP / 2
+    })
+}
+
 /// Bottom-left Dock: `[3x3 Start icon]` + `{pinned apps}`, positioned close to screen corner.
 fn draw_dock(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usize)>) {
     let w = c.width;
     let h = c.height;
     let (pins, pin_count) = state.pinned_indices();
-    let slots = 1 + pin_count;
-    let icon_sz = 34i32;
-    let slot_gap = 10i32;
-    let div_w = if pin_count > 0 { 12 } else { 0 };
-    let pad_x = 12i32;
-    let dock_h = 52i32;
-    let dock_w = pad_x * 2 + (slots as i32) * icon_sz + ((slots as i32 - 1) * slot_gap) + div_w;
-    let dock_x = 6i32;
-    let dock_y = (h as i32 - dock_h - 6).max(BAR_H as i32 + 20);
+    let icon_sz = DOCK_ICON;
+    let slot_gap = DOCK_GAP;
+    let div_w = if pin_count > 0 { DOCK_DIV_W } else { 0 };
+    let pad_x = DOCK_PAD_X;
+    let dock_h = DOCK_H;
+    let dock = dock_rect(state, h as i32);
+    let (dock_x, dock_y, dock_w) = (dock.x, dock.y, dock.w);
 
     let dock_rect = Rect::new(dock_x, dock_y, dock_w, dock_h);
     let dock_style = ArcSharpStyle {
@@ -708,6 +825,41 @@ fn draw_dock(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usiz
     }
 }
 
+/// Start window rectangle at animation scale `scale_q8` (`255` = fully open).
+fn start_window_rect(w: i32, h: i32, scale_q8: i32) -> Rect {
+    let target_w = 468.min(w - 40);
+    let target_h = 276.min(h - BAR_H as i32 - 86);
+    let win_w = 180 + ((target_w - 180) * scale_q8) / 255;
+    let win_h = 110 + ((target_h - 110) * scale_q8) / 255;
+    let win_x = (w - win_w) / 2;
+    let win_y = BAR_H as i32 + ((h - BAR_H as i32 - 48) - win_h) / 2;
+    Rect::new(win_x, win_y, win_w, win_h)
+}
+
+const START_COLS: i32 = 5;
+
+/// App tile rectangle `idx` inside the Start window `win`.
+fn start_cell_rect(win: Rect, idx: usize) -> Rect {
+    let pad_x = 16i32;
+    let gap = 8i32;
+    let cell_w = (win.w - pad_x * 2 - (START_COLS - 1) * gap) / START_COLS;
+    let cell_h = 84i32;
+    let col = (idx as i32) % START_COLS;
+    let row = (idx as i32) / START_COLS;
+    Rect::new(
+        win.x + pad_x + col * (cell_w + gap),
+        win.y + 48 + row * (cell_h + 10),
+        cell_w,
+        cell_h,
+    )
+}
+
+/// Start window app tile under screen point `(x, y)` (window fully open).
+fn start_cell_at(w: i32, h: i32, x: i32, y: i32) -> Option<usize> {
+    let win = start_window_rect(w, h, 255);
+    (0..APPS.len()).find(|&idx| start_cell_rect(win, idx).contains(x, y))
+}
+
 /// Centered compact frosted-blur Start mini-window (without `.hsapp` / `.dkex` counts).
 fn draw_centered_start_window(
     c: &mut Canvas,
@@ -719,12 +871,8 @@ fn draw_centered_start_window(
     let w = c.width as i32;
     let h = c.height as i32;
 
-    let target_w = 468.min(w - 40);
-    let target_h = 276.min(h - BAR_H as i32 - 86);
-    let win_w = 180 + ((target_w - 180) * scale_q8) / 255;
-    let win_h = 110 + ((target_h - 110) * scale_q8) / 255;
-    let win_x = (w - win_w) / 2;
-    let win_y = BAR_H as i32 + ((h - BAR_H as i32 - 48) - win_h) / 2;
+    let win = start_window_rect(w, h, scale_q8);
+    let (win_x, win_y, win_w, win_h) = (win.x, win.y, win.w, win.h);
 
     let style = ArcSharpStyle {
         top_left: CornerStyle::Rounded(12),
@@ -776,18 +924,9 @@ fn draw_centered_start_window(
     );
     c.fill_gradient_h(win_x + 14, win_y + 36, win_w - 28, 1, ACCENT_YELLOW, BORDER);
 
-    let cols = 5i32;
-    let pad_x = 16i32;
-    let gap = 8i32;
-    let cell_w = (win_w - pad_x * 2 - (cols - 1) * gap) / cols;
-    let cell_h = 84i32;
-    let start_y = win_y + 48;
-
     for (idx, item) in APPS.iter().enumerate() {
-        let col = (idx as i32) % cols;
-        let row = (idx as i32) / cols;
-        let cx = win_x + pad_x + col * (cell_w + gap);
-        let cy = start_y + row * (cell_h + 10);
+        let cell = start_cell_rect(win, idx);
+        let (cx, cy, cell_w, cell_h) = (cell.x, cell.y, cell.w, cell.h);
         let active = idx == state.launcher_sel;
         let pinned = (state.cfg.pinned_mask & (1u32 << idx)) != 0;
 

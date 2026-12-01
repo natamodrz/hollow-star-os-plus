@@ -13,7 +13,7 @@ SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-10}"       # maks. czas oczekiwania w sekundach
 EXPECT_MARKER="${EXPECT_MARKER:-Milestone M6}"
 
 # Lista crate'ów niezależnych od sprzętu, dla których odpalamy unit testy na hoście (macOS/Linux)
-HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core vfs-server libdelta-ui}"
+HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core vfs-server libdelta-ui delta-abi}"
 
 BUILD_DIR="target/$TARGET/$PROFILE"
 KERNEL_ELF="$BUILD_DIR/$KERNEL_PKG"
@@ -136,7 +136,7 @@ cmd_run() {
   qemu-system-aarch64 \
     -M raspi3b \
     -display "$QEMU_DISPLAY" \
-    -usb -device usb-kbd \
+    -usb -device usb-kbd -device usb-tablet \
     $(qemu_uart_args) \
     $(qemu_sd_args) \
     -kernel "$KERNEL_IMG"
@@ -149,7 +149,7 @@ cmd_gdb() {
   qemu-system-aarch64 \
     -M raspi3b \
     -display "$QEMU_DISPLAY" \
-    -usb -device usb-kbd \
+    -usb -device usb-kbd -device usb-tablet \
     $(qemu_uart_args) \
     $(qemu_sd_args) \
     -kernel "$KERNEL_IMG" \
@@ -171,7 +171,7 @@ cmd_smoke() {
   qemu-system-aarch64 \
     -M raspi3b \
     -display "$QEMU_DISPLAY" \
-    -usb -device usb-kbd \
+    -usb -device usb-kbd -device usb-tablet \
     $(qemu_uart_args) \
     $(qemu_sd_args) \
     -kernel "$KERNEL_IMG" \

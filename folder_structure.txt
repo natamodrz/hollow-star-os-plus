@@ -31,13 +31,14 @@ hollow-star-os-plus/
 │   ├── drv-fb/               # Serwer Framebuffer/Mailbox (EL0, svc.fb, 640x480@32bpp)
 │   ├── drv-sd/               # Sterownik SD / eMMC (EL0, svc.sd, Arasan EMMC + IRQ 62)
 │   ├── drv-audio/            # Serwer Audio Real-Time (EL0, Priority 110, svc.audio)
-│   └── drv-kbd/              # Serwer USB HID Keyboard (EL0, DWC2 DMA + hub, svc.kbd)
+│   └── drv-kbd/              # Serwer USB HID Keyboard + Mysz/Tablet (EL0, DWC2 DMA + hub, svc.kbd)
 ├── fs/                       # Serwer VFS + systemy plików (MBR, FAT32/VFAT, DeltaFS WAL, ext2, /dev, /proc)
 ├── userland/
 │   ├── delta-abi/            # Współdzielone numery syscalli (w tym Mach VmAllocate=50, VmProtect=51) i IPC/Shm (no_std)
+│   │   └── src/hid.rs        # Parser HID Report Descriptor + dekoder Boot Mouse (PointerPacket, testy hosta)
 │   ├── libdelta/             # Syscalle (svc #0), IPC, Shm, VFS API, linker dyld (.dylib) i parser Info.plist (.dkex)
 │   ├── dylibs/               # Współdzielone biblioteki dynamiczne ET_DYN ELF64 (libdelta_kit.dylib -> /system/lib/)
-│   ├── libdelta-ui/          # Współdzielona biblioteka UI: zaokrąglenia/blur/animacje (`fx.rs`), logo Bezier, Ubuntu + Monospace 8x14
+│   ├── libdelta-ui/          # Współdzielona biblioteka UI: zaokrąglenia/blur/animacje (`fx.rs`), logo Bezier, Ubuntu + Monospace 8x14, kursor myszy (`cursor.rs`)
 │   ├── init/                 # Pierwszy proces EL0 (rola launchd): sprawdza serwery, ładuje DeltaDiag.dkex i startuje shell.elf
 │   └── shell/                # Nadzorca sesji ładujący i podtrzymujący kompozytor z /system DeltaFS
 └── apps/

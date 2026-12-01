@@ -11,22 +11,27 @@
 //!   `[Time/Date, Battery, Wi-Fi/Ethernet <..>, Bluetooth]` on the **right**) across both Desktop and open apps.
 //! - Routes contextual menu items (`MSG_DESKTOP_SET_MENU` -> `KeyCode::MenuAction`), handles `[F1]` Quick Help,
 //!   `[F2]` Global Topbar Menu, About modal, and clean **Reboot / Shut Down** (`PowerControl`).
+//! - Draws the **software mouse cursor** (`svc.kbd` `MSG_KBD_POINTER`), handles clicks on the Topbar,
+//!   dropdowns and overlays, and forwards other clicks / wheel steps to the active app
+//!   (`KeyCode::PointerClick` / `KeyCode::Scroll`).
 
 use libdelta_ui::delta_abi::{
     AudioPacket, DesktopPacket, FbPacket, IpcMessage, KbdPacket, KeyCode, MSG_AUDIO_PLAY_TONE,
     MSG_DESKTOP_ACK, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
     MSG_DESKTOP_OPEN_MENU, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
     MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_FB_PRESENT,
-    MSG_FB_SET_MODE, MSG_KBD_ACK, MSG_KBD_READ, POWER_CMD_REBOOT, SVC_AUDIO, SVC_DESKTOP, SVC_FB,
-    SVC_KBD, SVC_UART, SVC_VFS, SysCaps, errno, pack_msg, unpack_msg,
+    MSG_FB_SET_MODE, MSG_KBD_ACK, MSG_KBD_POINTER, MSG_KBD_READ, POINTER_FLAG_REPORT,
+    POWER_CMD_REBOOT, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_FB, SVC_KBD, SVC_UART, SVC_VFS,
+    SysCaps, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta_ui::gfx::{
     ACCENT, ACCENT_AMBER, ACCENT_YELLOW, BAR_H, BG, BORDER, CYAN, Canvas, FB_H, FB_W, MUTED,
     OK_GREEN, PANEL, PANEL_ALT, TEXT, WARN_RED,
 };
 use libdelta_ui::{
-    ArcSharpStyle, BufWriter, OsConfig, Rect, draw_battery_icon, draw_bluetooth_icon,
-    draw_network_icon, draw_power_icon, ease_out_cubic, measure_ubuntu, sleep_ms, tr,
+    ArcSharpStyle, BufWriter, CursorSprite, OsConfig, PointerTracker, Rect, draw_battery_icon,
+    draw_bluetooth_icon, draw_network_icon, draw_power_icon, ease_out_cubic, measure_ubuntu,
+    sleep_ms, tr,
 };
 
 const MAX_APP_MENUS: usize = 3;
@@ -242,6 +247,11 @@ fn delta_main() -> usize {
                             pkt.key_kind = kind as u8;
                             pkt.key_ch = ch;
                         }
+                        PollOutcome::Click(x, y, buttons) => {
+                            pkt.key_kind = KeyCode::PointerClick as u8;
+                            pkt.key_ch = buttons;
+                            pkt.set_pointer_xy(x, y);
+                        }
                         PollOutcome::SwitchApp(target, arg) => {
                             next_len = copy_path(&mut next_exec, target);
                             next_arg = arg;
@@ -339,6 +349,8 @@ fn delta_main() -> usize {
 enum PollOutcome {
     None,
     Key(KeyCode, u8),
+    /// Pointer press forwarded to the app: `(x, y, pointer_btn bits)`.
+    Click(u32, u32, u8),
     SwitchApp(&'static str, u64),
     Power(bool),
 }
@@ -362,6 +374,10 @@ struct CompositorState {
     pending_app_key: Option<(KeyCode, u8)>,
     last_clock_ms: u64,
     boot_banner_sent: bool,
+    pointer: PointerTracker,
+    cursor: CursorSprite,
+    /// Becomes `true` after the first pointer report: the cursor stays hidden for keyboard-only setups.
+    pointer_seen: bool,
 }
 
 impl CompositorState {
@@ -393,6 +409,9 @@ impl CompositorState {
             pending_app_key: None,
             last_clock_ms: libdelta::uptime_ms(),
             boot_banner_sent: false,
+            pointer: PointerTracker::new((fb_w / 2) as i32, (fb_h / 2) as i32),
+            cursor: CursorSprite::new(),
+            pointer_seen: false,
         }
     }
 
@@ -527,6 +546,9 @@ impl CompositorState {
         let _ = libdelta::shm_unmap(old_fb_shm);
         self.blur_shm = libdelta::shm_create(new_bytes).ok();
 
+        self.cursor.forget();
+        self.pointer.x = self.pointer.x.min(nw as i32 - 1);
+        self.pointer.y = self.pointer.y.min(nh as i32 - 1);
         // SAFETY: `new_va` maps `nw * nh * 4` writable bytes owned by the compositor.
         *fb_canvas = unsafe { Canvas::from_shm(new_va, nw, nh) };
         fb_canvas.clear(BG);
@@ -682,8 +704,9 @@ impl CompositorState {
         }
     }
 
-    fn composite_and_present(&self, fb_canvas: &mut Canvas, child_shm: Option<(u64, usize)>) {
+    fn composite_and_present(&mut self, fb_canvas: &mut Canvas, child_shm: Option<(u64, usize)>) {
         fb_canvas.set_origin(0, 0);
+        self.cursor.erase(fb_canvas);
         if let Some((_, app_va)) = child_shm {
             let copy_pixels = self.fb_w * self.fb_h;
             // SAFETY: `app_va` was mapped and verified to hold at least `fb_w * fb_h * 4` bytes.
@@ -699,6 +722,10 @@ impl CompositorState {
         }
         if self.help_open {
             self.draw_help_overlay(fb_canvas);
+        }
+        if self.pointer_seen {
+            self.cursor.forget();
+            self.cursor.draw(fb_canvas, self.pointer.x, self.pointer.y);
         }
 
         self.flush_fb(self.cfg.brightness);
@@ -780,6 +807,53 @@ impl CompositorState {
         c.draw_text_right(rx, 7, tdw.as_str(), TEXT);
     }
 
+    fn menu_tab_width(&self, idx: usize) -> i32 {
+        if idx == 0 {
+            26
+        } else {
+            measure_ubuntu(self.app_menus[idx - 1].title_str(), 1) + 14
+        }
+    }
+
+    /// Topbar tab (`0` = `★` system menu, `1..` = app menus) under screen point `(x, y)`.
+    fn topbar_tab_at(&self, x: i32, y: i32) -> Option<usize> {
+        if y < 0 || y >= BAR_H as i32 {
+            return None;
+        }
+        let mut lx = 10i32;
+        for idx in 0..1 + self.active_menu_tabs() {
+            let w = self.menu_tab_width(idx);
+            if x >= lx - 2 && x < lx + w + 2 {
+                return Some(idx);
+            }
+            lx += w + 4;
+        }
+        None
+    }
+
+    const DROP_W: i32 = 216;
+    const DROP_ROW_H: i32 = 28;
+
+    fn dropdown_rect(&self) -> Rect {
+        let count = self.dropdown_len(self.menu_sel).max(1);
+        let drop_h = (count as i32) * Self::DROP_ROW_H + 12;
+        let drop_x = self
+            .menu_tab_left_x(self.menu_sel)
+            .min(self.fb_w as i32 - Self::DROP_W - 8)
+            .max(8);
+        Rect::new(drop_x, BAR_H as i32 + 4, Self::DROP_W, drop_h)
+    }
+
+    /// Dropdown row index under `(x, y)` while a menu is open.
+    fn dropdown_item_at(&self, x: i32, y: i32) -> Option<usize> {
+        let r = self.dropdown_rect();
+        if x < r.x || x >= r.x + r.w || y < r.y + 6 {
+            return None;
+        }
+        let idx = ((y - r.y - 6) / Self::DROP_ROW_H) as usize;
+        (idx < self.dropdown_len(self.menu_sel)).then_some(idx)
+    }
+
     fn menu_tab_left_x(&self, target_idx: usize) -> i32 {
         let mut lx = 10i32;
         let total = 1 + self.active_menu_tabs();
@@ -798,16 +872,9 @@ impl CompositorState {
     }
 
     fn draw_topbar_dropdown(&self, c: &mut Canvas) {
-        let count = self.dropdown_len(self.menu_sel).max(1);
-        let drop_w = 216;
-        let row_h = 28;
-        let drop_h = (count as i32) * row_h + 12;
-        let drop_x = self
-            .menu_tab_left_x(self.menu_sel)
-            .min(c.width as i32 - drop_w - 8)
-            .max(8);
-        let drop_y = BAR_H as i32 + 4;
-        let rect = Rect::new(drop_x, drop_y, drop_w, drop_h);
+        let rect = self.dropdown_rect();
+        let (drop_x, drop_y, drop_w, drop_h) = (rect.x, rect.y, rect.w, rect.h);
+        let row_h = Self::DROP_ROW_H;
 
         if let Some(scratch) = self.blur_scratch() {
             c.draw_frosted_box(
@@ -986,8 +1053,8 @@ impl CompositorState {
             r.y + 9,
             tr(
                 lang,
-                "Quick Help [F1] - Keyboard Controls",
-                "Pomoc [F1] - Sterowanie Klawiatura",
+                "Quick Help [F1] - Keyboard & Mouse",
+                "Pomoc [F1] - Klawiatura i Mysz",
             ),
             ACCENT,
         );
@@ -1024,6 +1091,11 @@ impl CompositorState {
                 "Ctrl+S / N/F  : Notes shortcuts  |  [F1] Help",
                 "Ctrl+S / N/F  : Skroty Notatek  |  [F1] Pomoc",
             ),
+            tr(
+                lang,
+                "Mouse         : Click Dock/Start/Topbar, R-click = Pin",
+                "Mysz          : Klik Dock/Start/Pasek, PPM = Przypnij",
+            ),
         ] {
             c.draw_text(r.x + 22, y, line, TEXT);
             y += 28;
@@ -1048,6 +1120,9 @@ impl CompositorState {
         fb_canvas: &mut Canvas,
         child_shm: Option<(u64, usize)>,
     ) -> PollOutcome {
+        if let Some(outcome) = self.poll_pointer(fb_canvas, child_shm) {
+            return outcome;
+        }
         let Some(key) = self.poll_raw_key() else {
             return PollOutcome::None;
         };
@@ -1168,6 +1243,112 @@ impl CompositorState {
         }
         self.composite_and_present(fb_canvas, child_shm);
         PollOutcome::None
+    }
+
+    /// Polls one `svc.kbd` pointer report: moves the cursor and resolves clicks / wheel steps.
+    /// Returns `Some` when the report produced an outcome (including a consumed click).
+    fn poll_pointer(
+        &mut self,
+        fb_canvas: &mut Canvas,
+        child_shm: Option<(u64, usize)>,
+    ) -> Option<PollOutcome> {
+        let kbd = self.kbd_port?;
+        let req = IpcMessage::new(MSG_KBD_POINTER);
+        let mut reply = IpcMessage::new(0);
+        libdelta::port_call(kbd, &req, &mut reply).ok()?;
+        if reply.tag != MSG_KBD_ACK || reply.flags != 0 {
+            return None;
+        }
+        let pkt = unpack_msg::<PointerPacket>(&reply)?;
+        if pkt.flags & POINTER_FLAG_REPORT == 0 {
+            return None;
+        }
+
+        let upd = self.pointer.apply(&pkt, self.fb_w, self.fb_h);
+        if !self.pointer_seen || upd.moved {
+            self.pointer_seen = true;
+            fb_canvas.set_origin(0, 0);
+            self.cursor.draw(fb_canvas, self.pointer.x, self.pointer.y);
+            self.flush_fb(self.cfg.brightness);
+        }
+
+        let (x, y) = (self.pointer.x, self.pointer.y);
+        if upd.pressed & pointer_btn::LEFT != 0 {
+            return Some(self.handle_left_click(fb_canvas, child_shm, x, y));
+        }
+        if upd.pressed & (pointer_btn::RIGHT | pointer_btn::MIDDLE) != 0 {
+            if self.help_open || self.about_open || self.menu_open {
+                self.help_open = false;
+                self.about_open = false;
+                self.menu_open = false;
+                self.composite_and_present(fb_canvas, child_shm);
+                return Some(PollOutcome::None);
+            }
+            return Some(PollOutcome::Click(
+                x as u32,
+                y as u32,
+                upd.pressed & (pointer_btn::RIGHT | pointer_btn::MIDDLE),
+            ));
+        }
+        if upd.wheel != 0 {
+            if self.menu_open {
+                let n = self.dropdown_len(self.menu_sel).max(1);
+                self.menu_item_sel = if upd.wheel > 0 {
+                    (self.menu_item_sel + n - 1) % n
+                } else {
+                    (self.menu_item_sel + 1) % n
+                };
+                self.composite_and_present(fb_canvas, child_shm);
+                return Some(PollOutcome::None);
+            }
+            if self.help_open || self.about_open {
+                return Some(PollOutcome::None);
+            }
+            return Some(PollOutcome::Key(KeyCode::Scroll, upd.wheel as u8));
+        }
+        None
+    }
+
+    fn handle_left_click(
+        &mut self,
+        fb_canvas: &mut Canvas,
+        child_shm: Option<(u64, usize)>,
+        x: i32,
+        y: i32,
+    ) -> PollOutcome {
+        if self.help_open || self.about_open {
+            self.help_open = false;
+            self.about_open = false;
+            self.composite_and_present(fb_canvas, child_shm);
+            return PollOutcome::None;
+        }
+        if self.menu_open {
+            if let Some(item) = self.dropdown_item_at(x, y) {
+                self.menu_item_sel = item;
+                return self.activate_menu_item(fb_canvas, child_shm);
+            }
+            match self.topbar_tab_at(x, y) {
+                Some(tab) if tab != self.menu_sel => {
+                    self.menu_sel = tab;
+                    self.menu_item_sel = 0;
+                }
+                _ => self.menu_open = false,
+            }
+            self.composite_and_present(fb_canvas, child_shm);
+            return PollOutcome::None;
+        }
+        if let Some(tab) = self.topbar_tab_at(x, y) {
+            self.menu_open = true;
+            self.menu_sel = tab;
+            self.menu_item_sel = 0;
+            self.composite_and_present(fb_canvas, child_shm);
+            return PollOutcome::None;
+        }
+        if y < BAR_H as i32 {
+            // Status area (clock / battery / network) is informational for now.
+            return PollOutcome::None;
+        }
+        PollOutcome::Click(x as u32, y as u32, pointer_btn::LEFT)
     }
 
     fn poll_raw_key(&mut self) -> Option<(KeyCode, u8)> {

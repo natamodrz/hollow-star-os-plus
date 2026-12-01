@@ -2,16 +2,20 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Userspace (`EL0`) BCM2837 Synopsys DWC2 USB Host & HID Boot Keyboard driver (`svc.kbd`).
+//! Userspace (`EL0`) BCM2837 Synopsys DWC2 USB Host & HID input driver (`svc.kbd`).
 //!
-//! Runs in Slave/PIO mode against the isolated DWC2 register aperture (`Board::usb_mmio_region`),
-//! supporting QEMU `-device usb-kbd`, Raspberry Pi Zero 2 W direct OTG keyboards, and
-//! downstream keyboards behind a USB Hub (such as Raspberry Pi 3B's LAN9514).
+//! Runs in Buffer-DMA mode against the isolated DWC2 register aperture (`Board::usb_mmio_region`),
+//! enumerating every device behind the root port / USB hubs (such as Raspberry Pi 3B's LAN9514)
+//! and binding one **HID keyboard** (`MSG_KBD_READ`) plus one **HID pointing device**
+//! (`MSG_KBD_POINTER`): Boot Protocol mice and Report Protocol pointers parsed from their
+//! HID Report Descriptor (QEMU `-device usb-tablet` / `usb-mouse`, touch panels).
 
 use core::ptr::{read_volatile, write_volatile};
 
+use libdelta::delta_abi::hid::{MouseLayout, decode_boot_mouse};
 use libdelta::delta_abi::{
-    IpcMessage, KbdPacket, KeyCode, MSG_KBD_ACK, MSG_KBD_READ, SVC_FB, SVC_KBD, errno, pack_msg,
+    IpcMessage, KbdPacket, KeyCode, MSG_KBD_ACK, MSG_KBD_POINTER, MSG_KBD_READ,
+    POINTER_FLAG_PRESENT, PointerPacket, SVC_FB, SVC_KBD, errno, pack_msg,
 };
 
 // DWC2 Core & Host register offsets
@@ -128,12 +132,45 @@ struct UsbTarget {
     data_pid: u32,
 }
 
+/// Pointing device bound on the bus (`layout == None` => HID Boot Protocol mouse).
+#[derive(Clone, Copy)]
+struct MouseTarget {
+    usb: UsbTarget,
+    layout: Option<MouseLayout>,
+}
+
+const MAX_HID_IFACES: usize = 4;
+
+/// HID interface summary collected while walking a configuration descriptor.
+#[derive(Clone, Copy)]
+struct HidIface {
+    num: u8,
+    subclass: u8,
+    protocol: u8,
+    ep: u8,
+    mps: u16,
+    report_len: u16,
+}
+
+impl HidIface {
+    const EMPTY: Self = Self {
+        num: 0,
+        subclass: 0,
+        protocol: 0,
+        ep: 0,
+        mps: 8,
+        report_len: 0,
+    };
+}
+
 struct Dwc2Host {
     base: usize,
     dma_pa: usize,
     dma_va: usize,
     dma_bus_offset: u32,
+    next_addr: u8,
     kbd: Option<UsbTarget>,
+    mouse: Option<MouseTarget>,
     prev_report: [u8; 8],
     repeat_key: u8,
     repeat_start_ms: u64,
@@ -147,7 +184,9 @@ impl Dwc2Host {
             dma_pa,
             dma_va,
             dma_bus_offset: 0,
+            next_addr: 2,
             kbd: None,
+            mouse: None,
             prev_report: [0; 8],
             repeat_key: 0,
             repeat_start_ms: 0,
@@ -686,15 +725,23 @@ impl Dwc2Host {
         Ok(total_in)
     }
 
-    fn probe_and_bind_keyboard(&mut self) -> bool {
+    /// Resets the DWC2 core and (re)enumerates every HID keyboard / pointing device on the bus.
+    fn probe_and_bind_hid(&mut self) -> bool {
         for offset in [0u32, 0xC000_0000] {
             self.dma_bus_offset = offset;
+            self.kbd = None;
+            self.mouse = None;
+            self.next_addr = 2;
             if self.try_probe_with_current_dma() {
                 return true;
             }
         }
         self.dma_bus_offset = 0;
         false
+    }
+
+    fn all_bound(&self) -> bool {
+        self.kbd.is_some() && self.mouse.is_some()
     }
 
     fn try_probe_with_current_dma(&mut self) -> bool {
@@ -743,20 +790,14 @@ impl Dwc2Host {
         if dev_desc[4] == 0x09 {
             // USB Hub (e.g. Raspberry Pi 3B LAN9514 or multi-device QEMU hub):
             // probe all downstream ports with distinct addresses `2..=15`.
-            return self.probe_hub_ports(1, mps0, root_hs, 2, 1);
+            return self.probe_hub_ports(1, mps0, root_hs, 1);
         }
 
-        self.configure_hid_keyboard(1, mps0, root_ls, 0, 0)
+        self.configure_hid_device(1, mps0, root_ls, 0, 0)
     }
 
-    fn probe_hub_ports(
-        &mut self,
-        hub_addr: u8,
-        hub_mps: u16,
-        hub_is_hs: bool,
-        mut next_addr: u8,
-        depth: u8,
-    ) -> bool {
+    fn probe_hub_ports(&mut self, hub_addr: u8, hub_mps: u16, hub_is_hs: bool, depth: u8) -> bool {
+        let mut bound_any = false;
         // SET_CONFIGURATION(1) on Hub
         if self
             .control_transfer(
@@ -807,6 +848,9 @@ impl Dwc2Host {
         self.delay_ms(120);
 
         for port in 1..=nbr_ports {
+            if self.all_bound() {
+                break;
+            }
             let mut pstat = [0u8; 4];
             if self
                 .control_transfer(
@@ -891,8 +935,11 @@ impl Dwc2Host {
                 )
                 .is_ok()
             {
-                let child_addr = next_addr;
-                next_addr = next_addr.saturating_add(1);
+                let child_addr = self.next_addr;
+                if child_addr > 127 {
+                    break;
+                }
+                self.next_addr = self.next_addr.saturating_add(1);
                 let child_mps = u16::from(ddesc[7]).max(8);
                 if self
                     .control_transfer(
@@ -907,23 +954,27 @@ impl Dwc2Host {
                     .is_ok()
                 {
                     self.delay_ms(5);
-                    if ddesc[4] == 0x09
-                        && depth < 2
-                        && split_hub == 0
-                        && self.probe_hub_ports(child_addr, child_mps, is_hs, next_addr, depth + 1)
+                    if ddesc[4] == 0x09 {
+                        if depth < 2
+                            && split_hub == 0
+                            && self.probe_hub_ports(child_addr, child_mps, is_hs, depth + 1)
+                        {
+                            bound_any = true;
+                        }
+                    } else if self
+                        .configure_hid_device(child_addr, child_mps, is_ls, split_hub, port)
                     {
-                        return true;
-                    }
-                    if self.configure_hid_keyboard(child_addr, child_mps, is_ls, split_hub, port) {
-                        return true;
+                        bound_any = true;
                     }
                 }
             }
         }
-        false
+        bound_any
     }
 
-    fn configure_hid_keyboard(
+    /// Parses the configuration descriptor of one USB device and binds its HID keyboard and/or
+    /// pointing-device interfaces (a single device may expose both, e.g. wireless combo receivers).
+    fn configure_hid_device(
         &mut self,
         dev_addr: u8,
         ep0_mps: u16,
@@ -945,14 +996,9 @@ impl Dwc2Host {
         };
 
         let mut config_val = 1u8;
-        let mut best_rank = 0u8;
-        let mut kbd_iface = None;
-        let mut intr_ep = None;
-        let mut intr_mps = 8u16;
-
-        let mut cur_iface = 0u8;
-        let mut cur_rank = 0u8;
-        let mut cur_ep: Option<(u8, u16)> = None;
+        let mut ifaces = [HidIface::EMPTY; MAX_HID_IFACES];
+        let mut n_ifaces = 0usize;
+        let mut cur: Option<usize> = None;
 
         let mut i = 0usize;
         while i + 2 <= cfg_len {
@@ -961,58 +1007,55 @@ impl Dwc2Host {
             if dlen < 2 || i + dlen > cfg_len {
                 break;
             }
-            if dtype == 2 && dlen >= 6 {
-                config_val = cfg[i + 5];
-            } else if dtype == 4 && dlen >= 9 {
-                // Save best matched interface from previous block
-                if cur_rank > best_rank
-                    && let Some((ep, mps)) = cur_ep
-                {
-                    best_rank = cur_rank;
-                    kbd_iface = Some(cur_iface);
-                    intr_ep = Some(ep);
-                    intr_mps = mps;
+            match dtype {
+                2 if dlen >= 6 => config_val = cfg[i + 5],
+                4 if dlen >= 9 => {
+                    cur = None;
+                    // Only the first alternate setting (`bAlternateSetting == 0`) of HID interfaces.
+                    if cfg[i + 5] == 3 && cfg[i + 3] == 0 && n_ifaces < MAX_HID_IFACES {
+                        ifaces[n_ifaces] = HidIface {
+                            num: cfg[i + 2],
+                            subclass: cfg[i + 6],
+                            protocol: cfg[i + 7],
+                            ep: 0,
+                            mps: 8,
+                            report_len: 0,
+                        };
+                        cur = Some(n_ifaces);
+                        n_ifaces += 1;
+                    }
                 }
-                cur_iface = cfg[i + 2];
-                cur_ep = None;
-                let class = cfg[i + 5];
-                let sub = cfg[i + 6];
-                let proto = cfg[i + 7];
-                // Rank 3 = exact HID Boot Keyboard, Rank 2 = HID Keyboard proto, Rank 1 = generic HID
-                cur_rank = if class == 3 && sub == 1 && proto == 1 {
-                    3
-                } else if class == 3 && proto == 1 {
-                    2
-                } else if class == 3 {
-                    1
-                } else {
-                    0
-                };
-            } else if dtype == 5 && dlen >= 7 && cur_rank > 0 && cur_ep.is_none() {
-                let ep_addr = cfg[i + 2];
-                let attrs = cfg[i + 3];
-                if (ep_addr & 0x80) != 0 && (attrs & 0x03) == 3 {
-                    cur_ep = Some((
-                        ep_addr & 0x0F,
-                        u16::from_le_bytes([cfg[i + 4], cfg[i + 5]]).clamp(8, 64),
-                    ));
+                0x21 if dlen >= 9 => {
+                    if let Some(idx) = cur
+                        && cfg[i + 6] == 0x22
+                    {
+                        ifaces[idx].report_len = u16::from_le_bytes([cfg[i + 7], cfg[i + 8]]);
+                    }
                 }
+                5 if dlen >= 7 => {
+                    if let Some(idx) = cur
+                        && ifaces[idx].ep == 0
+                    {
+                        let ep_addr = cfg[i + 2];
+                        let attrs = cfg[i + 3];
+                        if (ep_addr & 0x80) != 0 && (attrs & 0x03) == 3 {
+                            ifaces[idx].ep = ep_addr & 0x0F;
+                            ifaces[idx].mps =
+                                u16::from_le_bytes([cfg[i + 4], cfg[i + 5]]).clamp(8, 64);
+                        }
+                    }
+                }
+                _ => {}
             }
             i += dlen;
         }
-        if cur_rank > best_rank
-            && let Some((ep, mps)) = cur_ep
-        {
-            kbd_iface = Some(cur_iface);
-            intr_ep = Some(ep);
-            intr_mps = mps;
+
+        let ifaces = &ifaces[..n_ifaces];
+        if ifaces.iter().all(|f| f.ep == 0) {
+            return false;
         }
 
-        let (Some(iface_num), Some(ep_num)) = (kbd_iface, intr_ep) else {
-            return false;
-        };
-
-        // SET_CONFIGURATION
+        // SET_CONFIGURATION (required before HID class requests and GET_DESCRIPTOR(Report) on some devices)
         let _ = self.control_transfer(
             dev_addr,
             ep0_mps,
@@ -1022,45 +1065,169 @@ impl Dwc2Host {
             [0x00, 0x09, config_val, 0x00, 0x00, 0x00, 0x00, 0x00],
             None,
         );
-        // HID SET_PROTOCOL(0 = Boot Protocol)
-        let _ = self.control_transfer(
-            dev_addr,
-            ep0_mps,
-            low_speed,
-            hub_addr,
-            hub_port,
-            [0x21, 0x0B, 0x00, 0x00, iface_num, 0x00, 0x00, 0x00],
-            None,
-        );
-        // HID SET_IDLE(0)
-        let _ = self.control_transfer(
-            dev_addr,
-            ep0_mps,
-            low_speed,
-            hub_addr,
-            hub_port,
-            [0x21, 0x0A, 0x00, 0x00, iface_num, 0x00, 0x00, 0x00],
-            None,
-        );
 
-        self.kbd = Some(UsbTarget {
-            addr: dev_addr,
-            intr_ep: ep_num,
-            max_pkt: intr_mps,
-            low_speed,
-            hub_addr,
-            hub_port,
-            data_pid: PID_DATA0,
-        });
-        true
+        // Classify interfaces: boot keyboard (3) > keyboard proto (2) > generic HID (1);
+        // pointer: boot mouse (2) > report-protocol pointer with X/Y axes (1).
+        let mut best_kbd: Option<(u8, HidIface)> = None;
+        let mut best_mouse: Option<(u8, HidIface, Option<MouseLayout>)> = None;
+        for f in ifaces.iter().copied().filter(|f| f.ep != 0) {
+            if f.protocol == 2 {
+                if best_mouse.as_ref().is_none_or(|(r, _, _)| *r < 2) {
+                    best_mouse = Some((2, f, None));
+                }
+                continue;
+            }
+            if f.protocol == 0
+                && f.report_len > 0
+                && let Some(layout) =
+                    self.fetch_mouse_layout(dev_addr, ep0_mps, low_speed, hub_addr, hub_port, &f)
+            {
+                if best_mouse.is_none() {
+                    best_mouse = Some((1, f, Some(layout)));
+                }
+                continue;
+            }
+            let rank = if f.subclass == 1 && f.protocol == 1 {
+                3
+            } else if f.protocol == 1 {
+                2
+            } else {
+                1
+            };
+            if best_kbd.as_ref().is_none_or(|(r, _)| *r < rank) {
+                best_kbd = Some((rank, f));
+            }
+        }
+
+        let mut bound = false;
+        if self.kbd.is_none()
+            && let Some((_, f)) = best_kbd
+        {
+            self.hid_set_boot_and_idle(
+                dev_addr, ep0_mps, low_speed, hub_addr, hub_port, f.num, true,
+            );
+            self.kbd = Some(UsbTarget {
+                addr: dev_addr,
+                intr_ep: f.ep,
+                max_pkt: f.mps,
+                low_speed,
+                hub_addr,
+                hub_port,
+                data_pid: PID_DATA0,
+            });
+            libdelta::print("[el0/drv-kbd] HID keyboard interface bound\n");
+            bound = true;
+        }
+        if self.mouse.is_none()
+            && let Some((_, f, layout)) = best_mouse
+        {
+            // Boot mice are switched to the fixed 3-4 byte Boot Protocol; report-protocol pointers
+            // (QEMU `usb-tablet`, touch panels) keep their descriptor-defined layout.
+            self.hid_set_boot_and_idle(
+                dev_addr,
+                ep0_mps,
+                low_speed,
+                hub_addr,
+                hub_port,
+                f.num,
+                layout.is_none(),
+            );
+            let absolute = layout.is_some_and(|l| l.is_absolute());
+            self.mouse = Some(MouseTarget {
+                usb: UsbTarget {
+                    addr: dev_addr,
+                    intr_ep: f.ep,
+                    max_pkt: f.mps,
+                    low_speed,
+                    hub_addr,
+                    hub_port,
+                    data_pid: PID_DATA0,
+                },
+                layout,
+            });
+            libdelta::print(match (layout.is_some(), absolute) {
+                (false, _) => "[el0/drv-kbd] HID Boot Mouse bound (relative)\n",
+                (true, true) => "[el0/drv-kbd] HID pointer bound (report protocol, absolute)\n",
+                (true, false) => "[el0/drv-kbd] HID pointer bound (report protocol, relative)\n",
+            });
+            bound = true;
+        }
+        bound
     }
 
-    fn poll_keyboard(&mut self, queue: &mut KeyQueue) {
-        let Some(mut target) = self.kbd else {
-            return;
-        };
-        let mut report = [0u8; 64];
-        match self.xfer_in(
+    #[allow(clippy::too_many_arguments)]
+    fn hid_set_boot_and_idle(
+        &self,
+        dev_addr: u8,
+        ep0_mps: u16,
+        low_speed: bool,
+        hub_addr: u8,
+        hub_port: u8,
+        iface: u8,
+        boot_protocol: bool,
+    ) {
+        if boot_protocol {
+            // HID SET_PROTOCOL(0 = Boot Protocol)
+            let _ = self.control_transfer(
+                dev_addr,
+                ep0_mps,
+                low_speed,
+                hub_addr,
+                hub_port,
+                [0x21, 0x0B, 0x00, 0x00, iface, 0x00, 0x00, 0x00],
+                None,
+            );
+        }
+        // HID SET_IDLE(0): report only on change (NAK otherwise).
+        let _ = self.control_transfer(
+            dev_addr,
+            ep0_mps,
+            low_speed,
+            hub_addr,
+            hub_port,
+            [0x21, 0x0A, 0x00, 0x00, iface, 0x00, 0x00, 0x00],
+            None,
+        );
+    }
+
+    /// Reads the interface HID Report Descriptor and returns a pointer layout if it has X/Y axes.
+    fn fetch_mouse_layout(
+        &self,
+        dev_addr: u8,
+        ep0_mps: u16,
+        low_speed: bool,
+        hub_addr: u8,
+        hub_port: u8,
+        f: &HidIface,
+    ) -> Option<MouseLayout> {
+        let mut desc = [0u8; 256];
+        let want = usize::from(f.report_len).min(desc.len());
+        let len = self
+            .control_transfer(
+                dev_addr,
+                ep0_mps,
+                low_speed,
+                hub_addr,
+                hub_port,
+                [
+                    0x81,
+                    0x06,
+                    0x00,
+                    0x22,
+                    f.num,
+                    0x00,
+                    (want & 0xFF) as u8,
+                    (want >> 8) as u8,
+                ],
+                Some(&mut desc[..want]),
+            )
+            .ok()?;
+        MouseLayout::parse(&desc[..len])
+    }
+
+    /// Issues one interrupt-IN poll on `target`, toggling DATA0/DATA1 on success or toggle error.
+    fn poll_intr(&self, target: &mut UsbTarget, buf: &mut [u8]) -> Result<usize, u32> {
+        let res = self.xfer_in(
             target.addr,
             target.intr_ep,
             EPTYPE_INTR,
@@ -1069,29 +1236,61 @@ impl Dwc2Host {
             target.hub_addr,
             target.hub_port,
             target.data_pid,
-            &mut report[..usize::from(target.max_pkt).clamp(8, 64)],
-        ) {
+            buf,
+        );
+        let toggle = match res {
+            Ok(n) => n > 0,
+            Err(hcint) => (hcint & HCINT_DATATGLERR) != 0,
+        };
+        if toggle {
+            target.data_pid = if target.data_pid == PID_DATA0 {
+                PID_DATA1
+            } else {
+                PID_DATA0
+            };
+        }
+        res
+    }
+
+    /// Polls the bound pointing device once and returns its normalized report (if any).
+    fn poll_mouse(&mut self) -> PointerPacket {
+        let Some(mut m) = self.mouse else {
+            return PointerPacket::default();
+        };
+        let mut report = [0u8; 64];
+        let len = usize::from(m.usb.max_pkt).clamp(8, 64);
+        let res = self.poll_intr(&mut m.usb, &mut report[..len]);
+        self.mouse = Some(m);
+        let decoded = match res {
+            Ok(n) if n > 0 => match m.layout {
+                Some(layout) => layout.decode(&report[..n]),
+                None => decode_boot_mouse(&report[..n]),
+            },
+            _ => None,
+        };
+        decoded.unwrap_or(PointerPacket {
+            flags: POINTER_FLAG_PRESENT,
+            ..PointerPacket::default()
+        })
+    }
+
+    fn poll_keyboard(&mut self, queue: &mut KeyQueue) {
+        let Some(mut target) = self.kbd else {
+            return;
+        };
+        let mut report = [0u8; 64];
+        let len = usize::from(target.max_pkt).clamp(8, 64);
+        let res = self.poll_intr(&mut target, &mut report[..len]);
+        self.kbd = Some(target);
+        match res {
             Ok(n) if n >= 3 => {
-                target.data_pid = if target.data_pid == PID_DATA0 {
-                    PID_DATA1
-                } else {
-                    PID_DATA0
-                };
-                self.kbd = Some(target);
                 let mut rep8 = [0u8; 8];
-                rep8.copy_from_slice(&report[..8]);
+                let m = n.min(8);
+                rep8[..m].copy_from_slice(&report[..m]);
                 self.decode_hid_report(&rep8, queue);
                 self.prev_report = rep8;
             }
             Ok(_) => {}
-            Err(hcint) if (hcint & HCINT_DATATGLERR) != 0 => {
-                target.data_pid = if target.data_pid == PID_DATA0 {
-                    PID_DATA1
-                } else {
-                    PID_DATA0
-                };
-                self.kbd = Some(target);
-            }
             Err(_) => {
                 // Repeat held navigation key smoothly using real uptime_ms timing (420ms delay, 95ms rate).
                 if self.repeat_key != 0 {
@@ -1228,34 +1427,34 @@ fn delta_main() -> usize {
     let mut host = Dwc2Host::new(mmio.virt_base, dma.phys_addr, dma.user_va);
     let mut queue = KeyQueue::new();
 
-    if host.probe_and_bind_keyboard() {
-        libdelta::print("[el0/drv-kbd] USB HID Keyboard enumerated & online (EL0, svc.kbd)\n");
+    if host.probe_and_bind_hid() {
+        libdelta::print("[el0/drv-kbd] USB HID input online (EL0, svc.kbd)\n");
     } else {
-        libdelta::print("[el0/drv-kbd] DWC2 USB Host ready (awaiting USB keyboard, svc.kbd)\n");
+        libdelta::print(
+            "[el0/drv-kbd] DWC2 USB Host ready (awaiting USB keyboard/mouse, svc.kbd)\n",
+        );
     }
 
     let mut msg = IpcMessage::new(0);
-    let mut last_reprobe_ms = Dwc2Host::now_ms();
+    let mut reprobe = Reprobe::new(Dwc2Host::now_ms());
     loop {
         if libdelta::port_recv(port, &mut msg).is_ok() {
             match msg.tag {
                 MSG_KBD_READ => {
-                    if host.kbd.is_some() {
-                        host.poll_keyboard(&mut queue);
-                    } else {
-                        let now = Dwc2Host::now_ms();
-                        if now.saturating_sub(last_reprobe_ms) >= 2000 {
-                            last_reprobe_ms = now;
-                            if host.probe_and_bind_keyboard() {
-                                libdelta::print("[el0/drv-kbd] USB HID Keyboard attached!\n");
-                            }
-                        }
-                    }
+                    reprobe.maybe_reprobe(&mut host);
+                    host.poll_keyboard(&mut queue);
                     let pkt = queue.pop().unwrap_or(KbdPacket {
                         kind: 0,
                         ch: 0,
                         _pad: [0; 2],
                     });
+                    if msg.reply_port != 0 {
+                        let reply = pack_msg(MSG_KBD_ACK, &pkt);
+                        let _ = libdelta::port_reply(msg.reply_port as usize, &reply);
+                    }
+                }
+                MSG_KBD_POINTER => {
+                    let pkt = host.poll_mouse();
                     if msg.reply_port != 0 {
                         let reply = pack_msg(MSG_KBD_ACK, &pkt);
                         let _ = libdelta::port_reply(msg.reply_port as usize, &reply);
@@ -1271,6 +1470,48 @@ fn delta_main() -> usize {
             }
         } else {
             libdelta::yield_now();
+        }
+    }
+}
+
+/// Hot-plug re-enumeration policy. A full re-probe resets the DWC2 core (briefly dropping any
+/// bound device), so: nothing bound => retry every 2 s; only one of keyboard / pointer bound =>
+/// retry a few times at 10 s intervals (late-powered devices behind LAN9514), then stop.
+struct Reprobe {
+    last_ms: u64,
+    partial_attempts: u8,
+}
+
+impl Reprobe {
+    const PARTIAL_MAX_ATTEMPTS: u8 = 3;
+
+    fn new(now: u64) -> Self {
+        Self {
+            last_ms: now,
+            partial_attempts: 0,
+        }
+    }
+
+    fn maybe_reprobe(&mut self, host: &mut Dwc2Host) {
+        let none_bound = host.kbd.is_none() && host.mouse.is_none();
+        let partial = !none_bound && !host.all_bound();
+        let interval = if none_bound {
+            2_000
+        } else if partial && self.partial_attempts < Self::PARTIAL_MAX_ATTEMPTS {
+            10_000
+        } else {
+            return;
+        };
+        let now = Dwc2Host::now_ms();
+        if now.saturating_sub(self.last_ms) < interval {
+            return;
+        }
+        self.last_ms = now;
+        if partial {
+            self.partial_attempts += 1;
+        }
+        if host.probe_and_bind_hid() {
+            libdelta::print("[el0/drv-kbd] USB HID device(s) attached!\n");
         }
     }
 }

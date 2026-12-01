@@ -62,4 +62,5 @@ qemu-system-aarch64 \
   -device usb-audio,audiodev=snd0 \
   -usb \
   -device usb-kbd \
+  -device usb-tablet \
   -kernel "$KERNEL_IMG"

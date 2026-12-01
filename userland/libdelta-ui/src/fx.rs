@@ -76,6 +76,11 @@ impl Rect {
     pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
         Self { x, y, w, h }
     }
+
+    /// `true` when point `(px, py)` lies inside the rectangle (right/bottom edges exclusive).
+    pub const fn contains(&self, px: i32, py: i32) -> bool {
+        px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
+    }
 }
 
 /// Linearly interpolates between `c0` and `c1` (`XRGB8888`), where `t` is `0..=255`.

@@ -2,6 +2,8 @@
 
 //! Shared Delta Kernel <-> EL0 Userspace ABI definitions.
 
+pub mod hid;
+
 /// Service name registered by the userspace UART driver server (`drv-uart`).
 pub const SVC_UART: &str = "svc.uart";
 /// Service name registered by the userspace SD/EMMC block driver (`drv-sd`).
@@ -61,6 +63,8 @@ pub const MSG_AUDIO_ACK: u64 = 0x5FF;
 
 /// USB HID keyboard server IPC opcodes (`svc.kbd`).
 pub const MSG_KBD_READ: u64 = 0x601;
+/// Reads one accumulated USB HID pointer (mouse / tablet) report from `svc.kbd` (reply: [`PointerPacket`]).
+pub const MSG_KBD_POINTER: u64 = 0x602;
 pub const MSG_KBD_ACK: u64 = 0x6FF;
 
 /// Desktop Compositor IPC opcodes (`svc.desktop`).
@@ -360,6 +364,11 @@ pub enum KeyCode {
     AltTab = 17,
     /// Action dispatched from a Topbar contextual app menu item (`ch = action_id`).
     MenuAction = 18,
+    /// Pointer button press inside the app surface (`ch` = [`pointer_btn`] mask,
+    /// screen coordinates packed in [`DesktopPacket::arg`], see [`DesktopPacket::pointer_xy`]).
+    PointerClick = 19,
+    /// Mouse wheel step (`ch` = signed `i8` delta as `u8`; positive = scroll up / away from user).
+    Scroll = 20,
 }
 
 impl KeyCode {
@@ -383,6 +392,8 @@ impl KeyCode {
             16 => Self::CtrlF,
             17 => Self::AltTab,
             18 => Self::MenuAction,
+            19 => Self::PointerClick,
+            20 => Self::Scroll,
             _ => Self::None,
         }
     }
@@ -398,6 +409,42 @@ pub struct KbdPacket {
 }
 
 const _: () = assert!(core::mem::size_of::<KbdPacket>() <= IPC_MAX_DATA);
+
+/// Pointer button bits used by [`PointerPacket::buttons`] and [`KeyCode::PointerClick`].
+pub mod pointer_btn {
+    pub const LEFT: u8 = 1 << 0;
+    pub const RIGHT: u8 = 1 << 1;
+    pub const MIDDLE: u8 = 1 << 2;
+}
+
+/// [`PointerPacket::flags`]: a pointing device is enumerated and bound.
+pub const POINTER_FLAG_PRESENT: u8 = 1 << 0;
+/// [`PointerPacket::flags`]: `x`/`y` are absolute (`0..=POINTER_ABS_MAX`, e.g. QEMU `usb-tablet`).
+pub const POINTER_FLAG_ABSOLUTE: u8 = 1 << 1;
+/// [`PointerPacket::flags`]: this packet carries a fresh HID report (otherwise it is an idle status reply).
+pub const POINTER_FLAG_REPORT: u8 = 1 << 2;
+/// Normalized absolute coordinate range delivered by `svc.kbd` for absolute pointing devices.
+pub const POINTER_ABS_MAX: i32 = 0x7FFF;
+
+/// One USB HID pointer report returned by `svc.kbd` (`MSG_KBD_POINTER`).
+///
+/// Relative devices (HID Boot Mouse) report deltas in `x`/`y`; absolute devices
+/// (tablets / touch) report positions normalized to `0..=POINTER_ABS_MAX`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PointerPacket {
+    pub x: i16,
+    pub y: i16,
+    /// Vertical wheel delta (positive = away from the user / scroll up).
+    pub wheel: i8,
+    /// Currently held [`pointer_btn`] bits.
+    pub buttons: u8,
+    /// `POINTER_FLAG_*` bits.
+    pub flags: u8,
+    pub _pad: u8,
+}
+
+const _: () = assert!(core::mem::size_of::<PointerPacket>() <= IPC_MAX_DATA);
 
 /// Desktop Compositor IPC request/reply payload (`svc.desktop`).
 #[repr(C)]
@@ -444,6 +491,16 @@ impl DesktopPacket {
     pub fn text_str(&self) -> &str {
         let n = (self.text_len as usize).min(64);
         core::str::from_utf8(&self.text[..n]).unwrap_or("")
+    }
+
+    /// Packs pointer screen coordinates into `arg` (`x` in bits `0..32`, `y` in bits `32..64`).
+    pub fn set_pointer_xy(&mut self, x: u32, y: u32) {
+        self.arg = u64::from(x) | (u64::from(y) << 32);
+    }
+
+    /// Unpacks pointer screen coordinates packed by [`Self::set_pointer_xy`].
+    pub fn pointer_xy(&self) -> (u32, u32) {
+        (self.arg as u32, (self.arg >> 32) as u32)
     }
 }
 
