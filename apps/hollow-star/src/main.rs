@@ -27,9 +27,9 @@ use libdelta_ui::gfx::{
     PANEL_ALT, TEXT,
 };
 use libdelta_ui::{
-    ArcSharpStyle, BLUR_MAX, BufWriter, DISPLAY_MODES, DesktopClient, InputEvent, Lang, OsConfig,
-    Rect, Slider, TextEdit, app_origin, draw_wallpaper, measure_ubuntu, to_app_local, tr,
-    wireless_enabled,
+    APP_LAYOUT_H, ArcSharpStyle, BLUR_MAX, BufWriter, DISPLAY_MODES, DesktopClient, InputEvent,
+    Lang, OsConfig, Rect, Slider, TextEdit, app_origin, draw_wallpaper, measure_ubuntu,
+    to_app_local, tr, wireless_enabled,
 };
 
 const SETTINGS_ROWS: usize = 6;
@@ -233,6 +233,8 @@ fn delta_main() -> usize {
     let mut dirty = true;
     // Only the Notes caret blinked: present just its rectangle (keeps the mouse cursor smooth).
     let mut blink_only = false;
+    // The previous frame was a game frame (the first one must be a full present).
+    let mut was_gameplay = false;
 
     loop {
         if dirty || app.in_gameplay {
@@ -256,10 +258,18 @@ fn delta_main() -> usize {
             }
             app.note_caret_rect.set(None);
             render_app(&mut desktop.canvas, &app);
-            match app.note_caret_rect.get() {
-                Some((x, y, w, h)) if blink_only => desktop.present_rect(x, y, w, h),
-                _ => desktop.present(),
+            if app.in_gameplay && was_gameplay {
+                // Game frames only change the fixed app layout area: present just that, so the
+                // compositor skips the frosted Topbar and full-frame copies every 24 ms.
+                let (ox, oy) = app_origin(desktop.canvas.width, desktop.canvas.height);
+                desktop.present_rect(ox, oy, APP_W as i32, APP_LAYOUT_H);
+            } else {
+                match app.note_caret_rect.get() {
+                    Some((x, y, w, h)) if blink_only => desktop.present_rect(x, y, w, h),
+                    _ => desktop.present(),
+                }
             }
+            was_gameplay = app.in_gameplay;
             dirty = false;
             blink_only = false;
         }

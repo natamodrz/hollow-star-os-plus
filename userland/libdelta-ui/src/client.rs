@@ -261,6 +261,15 @@ impl DesktopClient {
         let pkt = unpack_msg::<DesktopPacket>(&reply)?;
         match KeyCode::from_u8(pkt.key_kind) {
             KeyCode::None => None,
+            KeyCode::SessionEnd => {
+                // The compositor ended this session and waits for the process to exit: any
+                // further request would deadlock it. Release our buffers and exit right away.
+                if let Some((id, _)) = self.frost_shm {
+                    let _ = libdelta::shm_unmap(id);
+                }
+                let _ = libdelta::shm_unmap(self.shm_id);
+                libdelta::exit(0)
+            }
             KeyCode::PointerClick => {
                 let (x, y) = pkt.pointer_xy();
                 Some(InputEvent::Click {

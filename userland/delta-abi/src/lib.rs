@@ -391,6 +391,9 @@ pub enum KeyCode {
     PointerDrag = 24,
     /// Button released after a `PointerClick` delivered to the app (`ch` = released bits).
     PointerRelease = 25,
+    /// Compositor -> app: the session is over (system menu "Return to Desktop", Setup wizard,
+    /// ...). The app must exit; `libdelta-ui` exits the process inside `poll_event`.
+    SessionEnd = 26,
 }
 
 impl KeyCode {
@@ -421,6 +424,7 @@ impl KeyCode {
             23 => Self::CtrlA,
             24 => Self::PointerDrag,
             25 => Self::PointerRelease,
+            26 => Self::SessionEnd,
             _ => Self::None,
         }
     }

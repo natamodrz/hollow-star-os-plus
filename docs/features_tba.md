@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.10-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.11-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -78,7 +78,13 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
     - **hot-plug USB bez resetu kontrolera:** co 1 s `GET_PORT_STATUS` wszystkich portów znanych hubów; nowe urządzenia są enumerowane (do 3 prób), odłączone tracą powiązania; log `empty: pN … (hot-plug polled)`, `hot-plug: hub@1 pN`, `unplug: …` (sprawdzone w QEMU przez QMP `device_add`/`device_del`);
     - **dirty-rect:** `FbPacket.dirty` + szybka jasność (Q8 zamiast 3 dzieleń na piksel), ruch myszy odświeża tylko prostokąt kursora, mruganie kursora tekstowego w Terminalu/Notatkach wysyła tylko jego prostokąt (`DesktopClient::present_rect`);
     - **zawieszanie:** jądro dopisywało nową capability przy każdym `ServiceLookup` (każde `libdelta::print`) i nie zwalniało zasobów IPC zakończonych procesów, więc tablica 384 wpisów zapełniała się i IPC gubiło wiadomości; teraz wyszukanie zwraca istniejący uchwyt, a `Exit` zwalnia capabilities/porty/usługi/IRQ procesu (w QEMU liczba zajętych wpisów stoi na ~29 przy wielu przełączeniach aplikacji).
-  - ⏳ Potwierdzenie na RPi 3B: klawiatura Redragon (kabel) wykryta przez hot-plug, płynny kursor, brak zawieszeń.
+  - ✅ **Potwierdzone na RPi 3B (`v0.7.10`):** klawiatura Redragon (kabel) i mysz 2,4 GHz działają — `bug-no3`, `bug-no4`, `bug-no5` przeniesione do `resolved/`.
+  - ✅ `bug-no7` (`v0.7.10`): Brick Breaker zacinał system, a `★` → *Wróć na Pulpit* w trakcie gry zawieszał go → `v0.7.11-rc.3`:
+    - **deadlock przy zmianie sesji:** kompozytor kończył sesję (`SwitchApp`) i czekał w `wait_pid`, nie informując aplikacji, która dalej wysyłała do niego żądania; teraz odpowiedź `POLL_KEY` niesie `KeyCode::SessionEnd = 26`, a `libdelta-ui` zwalnia bufory i kończy proces w `poll_event` (dotyczyło każdej aplikacji, nie tylko gry);
+    - **wyciek pamięci współdzielonej:** zakończony proces nie zwalniał regionów `shm` (tablica 24 regionów) — `shm::release_process` przy `Exit`;
+    - **gra:** klatki gry prezentują tylko obszar aplikacji (`present_rect`), bez rozmytego Topbara i pełnej klatki co 24 ms.
+    - Sprawdzone w QEMU: 3× gra → `F2` → *Return to Desktop* → pulpit i kolejne aplikacje działają.
+  - ⏳ Potwierdzenie na RPi 3B: płynność w grze i brak zawieszeń (`bug-no6`, `bug-no7`).
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 

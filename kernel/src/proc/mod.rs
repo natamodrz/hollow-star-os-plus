@@ -321,6 +321,7 @@ pub fn exit_current(code: usize) -> ! {
         }
     };
     crate::ipc::release_process(pid);
+    crate::shm::release_process(pid);
     if let Some(w_tid) = waiter {
         sched::unblock(w_tid);
     }

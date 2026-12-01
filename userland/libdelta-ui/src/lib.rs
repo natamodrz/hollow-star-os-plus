@@ -32,7 +32,7 @@ pub use icons::{
 };
 pub use textedit::TextEdit;
 pub use ubuntu::{FONT_HEIGHT, MONO_WIDTH, measure_ubuntu};
-pub use widgets::{Slider, app_origin, draw_wallpaper, to_app_local};
+pub use widgets::{APP_LAYOUT_H, Slider, app_origin, draw_wallpaper, to_app_local};
 
 /// Sleeps for at least `ms` real milliseconds using 1 ms kernel timer ticks while yielding CPU.
 pub fn sleep_ms(ms: u64) {

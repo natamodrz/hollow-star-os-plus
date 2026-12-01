@@ -261,3 +261,32 @@ pub fn unmap(caller_pid: u64, shm_id: u64) -> Result<(), isize> {
 
     Ok(())
 }
+
+/// Unmaps every shared region mapped by an exiting process and frees regions nobody maps any
+/// more (apps leaked their frame / blur buffers when they exited without `shm_unmap`, and the
+/// 24-entry region table then refused new sessions).
+pub fn release_process(pid: u64) {
+    let mut table = SHM.lock();
+    for region in table.regions.iter_mut().filter(|r| r.in_use) {
+        let num_pages = region.num_pages;
+        for slot in &mut region.mappings {
+            if let Some(m) = slot.take_if(|m| m.pid == pid) {
+                for i in 0..num_pages {
+                    let _ = mmu::unmap_user_page(m.ttbr0, VirtAddr(m.va + i * PAGE_SIZE));
+                }
+            }
+        }
+        for allowed in region.allowed_pids.iter_mut() {
+            if *allowed == pid {
+                *allowed = 0;
+            }
+        }
+        if !region.has_mappings() {
+            for frame in region.frames.iter_mut().take(num_pages) {
+                let _ = pmm::free_frame(*frame);
+                *frame = PhysAddr(0);
+            }
+            region.reset();
+        }
+    }
+}

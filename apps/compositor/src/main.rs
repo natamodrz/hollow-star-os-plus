@@ -266,6 +266,9 @@ fn delta_main() -> usize {
                             next_len = copy_path(&mut next_exec, target);
                             next_arg = arg;
                             session_done = true;
+                            // Tell the app to exit: we are about to `wait_pid` on it and will
+                            // not serve its requests any more (it used to block forever).
+                            pkt.key_kind = KeyCode::SessionEnd as u8;
                         }
                         PollOutcome::Power(is_reboot) => {
                             reply_pkt_fn(msg.reply_port, &pkt);
