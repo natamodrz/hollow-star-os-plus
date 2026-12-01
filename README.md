@@ -1,7 +1,7 @@
 # Hollow Star OS+ (Delta Kernel)
 
 > [!WARNING]
-> **Vibe-Coded Project Notice:** This project is **vibe-coded** — built and iterated rapidly with AI coding assistance (`Google Antigravity`). While every kernel milestone is tested under `qemu-system-aarch64 -M raspi3b`, treat this OS and microkernel as experimental hobby software: review code and hardware wiring before flashing physical SD cards, keep backups of important data, and report or PR any edge-case bugs you encounter.
+> **Vibe-Coded Project Notice:** This project is **vibe-coded** — built and iterated rapidly with AI coding assistance (`Google Antigravity` and `Claude Code`). While every kernel milestone is tested under `qemu-system-aarch64 -M raspi3b`, treat this OS and microkernel as experimental hobby software: review code and hardware wiring before flashing physical SD cards, keep backups of important data, and report or PR any edge-case bugs you encounter.
 
 A modular, Unix-like operating system written in **Rust** (`no_std` **Delta Microkernel** + modular EL0 userspace servers) targeting **Raspberry Pi 3B** (`BCM2837`, 4× Cortex-A53, 1 GB RAM) and **Raspberry Pi Zero 2 W** (`raspi02w`, `RP3A0` / `BCM2837`), inspired by the BeOS multimedia scheduler and capability-based microkernels (`seL4` / Mach).
 
