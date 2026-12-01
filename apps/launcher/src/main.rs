@@ -19,7 +19,7 @@ use libdelta_ui::gfx::{
 };
 use libdelta_ui::{
     ArcSharpStyle, BufWriter, CornerStyle, DesktopClient, IconKind, Lang, OsConfig, Rect,
-    draw_rich_icon, draw_start_pill, ease_out_cubic, measure_ubuntu, sleep_ms, tr,
+    draw_launcher_grid_icon, draw_rich_icon, ease_out_cubic, measure_ubuntu, sleep_ms, tr,
 };
 
 struct AppEntry {
@@ -113,8 +113,6 @@ const APPS: [AppEntry; 10] = [
         arg: 0,
     },
 ];
-
-const START_PILL_W: i32 = 76;
 
 const ACT_NEW_TERM: u8 = 1;
 const ACT_EXPLORER: u8 = 2;
@@ -603,25 +601,20 @@ fn month_name(lang: Lang, m: u8) -> &'static str {
     }
 }
 
-/// Bottom-left Dock: `[★ Start]` + `{pinned apps}`.
+/// Bottom-left Dock: `[3x3 Start icon]` + `{pinned apps}`, positioned close to screen corner.
 fn draw_dock(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usize)>) {
     let w = c.width;
     let h = c.height;
     let (pins, pin_count) = state.pinned_indices();
+    let slots = 1 + pin_count;
     let icon_sz = 34i32;
     let slot_gap = 10i32;
     let div_w = if pin_count > 0 { 12 } else { 0 };
     let pad_x = 12i32;
     let dock_h = 52i32;
-    let dock_w = pad_x * 2
-        + START_PILL_W
-        + if pin_count > 0 {
-            slot_gap + div_w + (pin_count as i32) * icon_sz + ((pin_count as i32 - 1) * slot_gap)
-        } else {
-            0
-        };
-    let dock_x = 14i32;
-    let dock_y = (h as i32 - dock_h - 12).max(BAR_H as i32 + 20);
+    let dock_w = pad_x * 2 + (slots as i32) * icon_sz + ((slots as i32 - 1) * slot_gap) + div_w;
+    let dock_x = 6i32;
+    let dock_y = (h as i32 - dock_h - 6).max(BAR_H as i32 + 20);
 
     let dock_rect = Rect::new(dock_x, dock_y, dock_w, dock_h);
     let dock_style = ArcSharpStyle {
@@ -649,14 +642,14 @@ fn draw_dock(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usiz
     let mut cur_x = dock_x + pad_x;
     let icon_y = dock_y + (dock_h - icon_sz) / 2 - 1;
 
-    // Slot 0: tactile Start pill button (replacing 3x3 cubes icon)
+    // Slot 0: 3x3 separated cubes icon labeled "Start"
     let start_focused = dock_active && state.dock_sel == 0;
-    draw_start_pill(c, cur_x, icon_y, START_PILL_W, icon_sz, start_focused);
+    draw_launcher_grid_icon(c, cur_x, icon_y, icon_sz, start_focused);
     if start_focused {
         c.fill_gradient_h(
-            cur_x + 8,
+            cur_x + 6,
             dock_y + dock_h - 5,
-            START_PILL_W - 16,
+            icon_sz - 12,
             3,
             ACCENT_YELLOW,
             ACCENT_AMBER,
@@ -664,7 +657,7 @@ fn draw_dock(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usiz
     }
 
     if pin_count > 0 {
-        cur_x += START_PILL_W + slot_gap;
+        cur_x += icon_sz + slot_gap;
         c.fill_rect(cur_x + 3, dock_y + 10, 1, dock_h - 20, BORDER);
         cur_x += div_w;
     }

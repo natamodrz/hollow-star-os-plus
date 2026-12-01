@@ -15,7 +15,7 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 | Etap | Nazwa | Status | Kluczowy cel |
 | :--- | :--- | :--- | :--- |
 | **TBA-0** | Naprawa klawiatury (`bug-no3`) & Myszka USB HID | Planowany (Priorytet HW) | Działająca klawiatura USB na fizycznym RPi 3B (`drv-kbd` / DWC2) + pełna obsługa myszki (kursor, klikanie, scroll, drag) |
-| **TBA-1** | Boot Logo, Wybór Rozdzielczości, Pulpit, Stały Topbar z menu aplikacji, Dock Start, Ubuntu & Zasilanie | Wdrożony *(QEMU zweryfikowany)* | **Boot logo** podczas startu, **wybór rozdzielczości**, czcionka proporcjonalna inspirowana **Ubuntu**, Pulpit (zegar+data), **stały Topbar** (po **lewej**: `★` z Reset/Wyłącz + menu kontekstowe otwartej aplikacji; po **prawej**: czas/data, bateria, Wi-Fi/Ethernet `<..>`, Bluetooth; brak `CYBERDECK`), Dock LD róg (`[★ Start]` + przypięte), okienko Start na środku, tryb 1 aplikacji ukrywający Dock (z Topbarem), liczniki `.hsapp`/`.dkex` w `Sys Info`, blur, animacje i kolorowe ikony z głębią |
+| **TBA-1** | Boot Logo, Wybór Rozdzielczości, Pulpit, Stały Topbar z menu aplikacji, Dock Start, Ubuntu & Zasilanie | Wdrożony *(QEMU zweryfikowany)* | **Boot logo** podczas startu, **wybór rozdzielczości**, czcionka proporcjonalna inspirowana **Ubuntu**, Pulpit (zegar+data), **stały Topbar** (po **lewej**: `★` z Reset/Wyłącz + menu kontekstowe otwartej aplikacji; po **prawej**: czas/data, bateria, Wi-Fi/Ethernet `<..>`, Bluetooth; brak `CYBERDECK`), Dock LD róg bliżej krawędzi (`3×3` z nazwą `Start` + przypięte), okienko Start na środku, tryb 1 aplikacji ukrywający Dock (z Topbarem), liczniki `.hsapp`/`.dkex` w `Sys Info`, blur, animacje i kolorowe ikony z głębią |
 | **TBA-2** | DWM & Renderowanie GPU (`V3D`) | Planowany | Desktop Window Manager (`dwm`) z akceleracją sprzętową VideoCore IV (`drv-v3d`), sprzętowym blurem, kursorem, kompozycją i animacjami 60 FPS (z fallbackiem CPU pod QEMU) |
 | **TBA-3** | Framework **Neutron** (z **CSS-podobnym** stylowaniem UI) | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (`libneutron.dylib`), w tym projektowanie wyglądu zbliżone do stron WWW (**CSS** layout/kolory/blur/animacje) |
 | **TBA-4** | System Multiuser (`root` & Użytkownicy) + **Ekran logowania** | Planowany | Konta `root` (`UID 0`) i użytkowników (`UID >= 1000`), pełny graficzny **ekran logowania** po Boot Logo, izolacja `/user/home/<user>` i uprawnień `Process`/`IPC`/`DeltaFS` |
@@ -65,8 +65,8 @@ Odświeżenie startu systemu, elastyczności wyświetlania oraz przeprojektowani
   - **Strona lewa Topbara — menu systemowe i kontekstowe aplikacji:** `[★ Logo]` (w tym **Reboot / Reset** oraz **Shut Down / Wyłącz** przez `SyscallId::PowerControl = 6` i rejestr watchdog `BCM2837 PM`) + dynamiczne zakładki menu kontekstowego aktywnej aplikacji (`MSG_DESKTOP_SET_MENU = 0x709` -> `KeyCode::MenuAction = 18`, otwierane skrótem `[F2]` z dowolnego miejsca).
   - **Strona prawa Topbara — ikony statusu:** czas i data, poziom naładowania baterii, stan sieci **Wi-Fi / Ethernet (`<..>`)** oraz **Bluetooth** (z zachowaniem wykrywania możliwości sprzętowych przez `GetSysCaps`).
 - **Dock (lewy dolny róg Pulpitu):**
-  - Zakotwiczony w **lewym dolnym rogu** ekranu z półprzezroczystym tłem, efektem **frosted blur** i subtelnymi zaokrągleniami.
-  - Pierwszy przycisk: czytelna pastylka **`[★ Start]`** (zamiast siatki `3×3`) + `{przypięte aplikacje}` obok separatora.
+  - Zakotwiczony blisko krawędzi **lewego dolnego rogu** ekranu (`6 px` marginesu) z półprzezroczystym tłem, efektem **frosted blur** i subtelnymi zaokrągleniami.
+  - Pierwszy przycisk: ikona `3×3` oddzielonych kostek o nazwie **`Start`** + `{przypięte aplikacje}` obok separatora.
 - **Okno Start & Telemetria w System Info:**
   - Okno **Start** otwiera się **po środku ekranu** w małym okienku z zaokrąglonymi narożnikami, rozmytym tłem (**blur**) oraz płynną **animacją** pojawienia się.
   - Liczniki paczek `.hsapp`, rozszerzeń `.dkex` oraz bibliotek `.dylib` zostały przeniesione z Launchera bezpośrednio do aplikacji **`Sys Info`**.
@@ -74,7 +74,7 @@ Odświeżenie startu systemu, elastyczności wyświetlania oraz przeprojektowani
   - Jednocześnie widoczna i aktywna może być **tylko 1 aplikacja**, wypełniając cały obszar poniżej stałego **Topbara** (który pozostaje widoczny dla jej menu kontekstowych), całkowicie ukrywając **Dock**.
   - W menu `★`, w menu kontekstowym aplikacji, w `Ustawieniach` oraz w `Terminalu` (`reboot`/`shutdown`) dostępne są opcje **wyłączenia i resetu** systemu.
 - **Kryterium akceptacji:**
-  - `./delta.sh ci` + zrzuty QEMU (`screendump`) potwierdzające: widoczne Boot Logo przy starcie, możliwość zmiany rozdzielczości z zapisem do konfiguracji, brak napisu `CYBERDECK`, czcionkę Ubuntu, właściwy układ stałego Topbara (po lewej `★` z Reset/Wyłącz + menu kontekstowe aplikacji, po prawej statusy), duży zegar + data na środku góry Pulpitu, Dock w lewym dolnym rogu (`[★ Start]` + przypięte appki), wyśrodkowane małe okno Start z blurem oraz liczniki `.hsapp`/`.dkex`/`.dylib` przeniesione do `Sys Info`.
+  - `./delta.sh ci` + zrzuty QEMU (`screendump`) potwierdzające: widoczne Boot Logo przy starcie, możliwość zmiany rozdzielczości z zapisem do konfiguracji, brak napisu `CYBERDECK`, czcionkę Ubuntu, właściwy układ stałego Topbara (po lewej `★` z Reset/Wyłącz + menu kontekstowe aplikacji, po prawej statusy), duży zegar + data na środku góry Pulpitu, Dock blisko lewego dolnego rogu (`3×3` nazwany `Start` + przypięte appki), wyśrodkowane małe okno Start z blurem oraz liczniki `.hsapp`/`.dkex`/`.dylib` przeniesione do `Sys Info`.
 
 ---
 

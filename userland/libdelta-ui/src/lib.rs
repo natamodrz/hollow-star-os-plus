@@ -22,8 +22,8 @@ pub use i18n::{
     BufWriter, DEFAULT_PINNED_MASK, DISPLAY_MODES, Lang, OsConfig, tr, wireless_enabled,
 };
 pub use icons::{
-    IconKind, draw_battery_icon, draw_bluetooth_icon, draw_icon_2x, draw_network_icon,
-    draw_power_icon, draw_rich_icon, draw_start_pill,
+    IconKind, draw_battery_icon, draw_bluetooth_icon, draw_icon_2x, draw_launcher_grid_icon,
+    draw_network_icon, draw_power_icon, draw_rich_icon,
 };
 pub use ubuntu::{FONT_HEIGHT, MONO_WIDTH, measure_ubuntu};
 

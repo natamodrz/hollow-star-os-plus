@@ -302,41 +302,59 @@ pub fn draw_icon_2x(canvas: &mut Canvas, x: i32, y: i32, kind: IconKind, color: 
     draw_rich_icon(canvas, x, y, 32, kind, focused);
 }
 
-/// Draws the Dock `[★ Start]` pill button (replacing the old 3x3 icon).
-pub fn draw_start_pill(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, focused: bool) {
+/// Draws the Dock Start (`3 x 3` separated-cubes) icon.
+pub fn draw_launcher_grid_icon(c: &mut Canvas, x: i32, y: i32, size: i32, focused: bool) {
+    let s = size.max(24);
     let (ox, oy) = c.origin();
-    let cw = c.width;
-    let ch = c.height;
-    let pill = ArcSharpStyle {
-        top_left: CornerStyle::Rounded(9),
-        top_right: CornerStyle::Rounded(9),
-        bottom_right: CornerStyle::Rounded(9),
-        bottom_left: CornerStyle::Rounded(9),
-    };
+    let w = c.width;
+    let h = c.height;
     draw_soft_shadow(
         c.pixels_mut(),
-        cw,
-        ch,
-        Rect::new(x + ox, y + oy, w, h),
-        pill,
+        w,
+        h,
+        Rect::new(x + ox, y + oy, s, s),
+        SQUIRCLE,
         if focused { 4 } else { 2 },
-        if focused { 120 } else { 75 },
+        if focused { 115 } else { 75 },
     );
 
-    let (top_c, bot_c, b0, b1) = if focused {
-        (0x002E_3D5C, 0x001A_2338, ACCENT_AMBER, ACCENT_YELLOW)
+    let (b0, b1) = if focused {
+        (ACCENT_AMBER, ACCENT_YELLOW)
     } else {
-        (0x0024_3049, 0x0014_1C2B, 0x004E_6187, BORDER)
+        (0x004E_6187, BORDER)
     };
-    c.draw_shaded_box(x, y, w, h, pill, top_c, bot_c, b0, b1);
-    c.fill_rect_alpha(x + 6, y + 2, w - 12, 2, 0x00FF_FFFF, 38);
-    c.draw_arc_star(x + 15, y + h / 2, 7, ACCENT_YELLOW, ACCENT_AMBER);
-    c.draw_text(
-        x + 28,
-        y + (h - 14) / 2,
-        "Start",
-        if focused { ACCENT_AMBER } else { TEXT },
-    );
+    c.draw_shaded_box(x, y, s, s, SQUIRCLE, 0x0026_334D, 0x0014_1C2B, b0, b1);
+    c.fill_rect_alpha(x + 4, y + 2, s - 8, 2, 0x00FF_FFFF, 36);
+
+    // 3x3 separated rounded squares ("3 x 3 kostki oddzielone w kwadratach")
+    let pad = 6;
+    let gap = 2;
+    let cube = ((s - pad * 2 - gap * 2) / 3).max(4);
+    let start_x = x + (s - (cube * 3 + gap * 2)) / 2;
+    let start_y = y + (s - (cube * 3 + gap * 2)) / 2;
+
+    for row in 0..3 {
+        for col in 0..3 {
+            let cx = start_x + col * (cube + gap);
+            let cy = start_y + row * (cube + gap);
+            let top_col = if (row + col) % 2 == 0 {
+                ACCENT_AMBER
+            } else if focused {
+                ACCENT_YELLOW
+            } else {
+                0x00ED_F2FA
+            };
+            let bot_col = if (row + col) % 2 == 0 {
+                0x00C8_850E
+            } else if focused {
+                0x00B8_7A10
+            } else {
+                0x0094_A3B8
+            };
+            c.fill_gradient_v(cx, cy, cube, cube, top_col, bot_col);
+            c.fill_rect_alpha(cx, cy, cube, 1, 0x00FF_FFFF, 80);
+        }
+    }
 }
 
 /// Draws a compact Topbar power symbol (`○` + vertical stem) used in power controls.
