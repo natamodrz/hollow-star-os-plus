@@ -572,6 +572,20 @@ pub fn vfs_expand_user(vfs_cap: usize, target_sectors: u64) -> Result<u64, isize
     }
 }
 
+/// Returns `(SD card sectors, /user partition end LBA)` from `svc.vfs`.
+pub fn vfs_user_grow_info(vfs_cap: usize) -> Result<(u64, u64), isize> {
+    let pkt = VfsPacket::for_path(b"/user");
+    let req = pack_msg(delta_abi::MSG_VFS_USER_GROW_INFO, &pkt);
+    let mut reply_msg = IpcMessage::new(0);
+    port_call(vfs_cap, &req, &mut reply_msg)?;
+    let reply_pkt: VfsPacket = unpack_msg(&reply_msg).ok_or(-5isize)?;
+    if reply_pkt.status < 0 {
+        Err(reply_pkt.status as isize)
+    } else {
+        Ok((reply_pkt.offset, reply_pkt.shm_id))
+    }
+}
+
 /// Launches an ELF executable or `<App>.hsapp/exec` bundle from VFS (`svc.vfs`).
 pub fn spawn_from_vfs(name: &str, path: &str) -> Result<usize, isize> {
     let vfs_cap = wait_for_service(SVC_VFS);

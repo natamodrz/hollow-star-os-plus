@@ -323,6 +323,13 @@ impl VfsRouter {
         idx
     }
 
+    /// `(start LBA, sector count)` of the mounted `/user` partition.
+    pub fn user_extent(&self) -> Option<(u64, u64)> {
+        self.user_part
+            .as_ref()
+            .map(|(part, _)| (part.start_lba, part.sector_count))
+    }
+
     /// Expands the `/user` DeltaFS partition in MBR and DeltaFS superblock up to `target_disk_sectors`.
     pub fn expand_user_to_disk<B: BlockDevice>(
         &mut self,
@@ -334,7 +341,8 @@ impl VfsRouter {
         if target_disk_sectors <= part.start_lba + part.sector_count {
             return Ok(vol.capacity_bytes());
         }
-        let new_part_sectors = target_disk_sectors - part.start_lba;
+        // MBR sector counts are 32-bit (cards up to 2 TiB per partition).
+        let new_part_sectors = (target_disk_sectors - part.start_lba).min(u64::from(u32::MAX));
         let new_blocks = new_part_sectors / sectors_per_blk;
         let expanded_blocks = {
             let mut slice = PartitionSlice::new(dev, part.start_lba, new_part_sectors);
@@ -580,6 +588,110 @@ mod tests {
             .read_file(&mut disk, "/user/notes/hello.md", &mut buf)
             .unwrap();
         assert_eq!(&buf[..n2], b"# DeltaFS!");
+    }
+
+    /// Sparse disk: only written sectors take memory (lets tests grow `/user` past 1 GiB).
+    struct SparseDisk {
+        sectors: u64,
+        data: std::collections::BTreeMap<u64, [u8; SECTOR_SIZE]>,
+    }
+
+    impl BlockDevice for SparseDisk {
+        fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), FsError> {
+            for (i, chunk) in buf.chunks_mut(SECTOR_SIZE).enumerate() {
+                let l = lba + i as u64;
+                if l >= self.sectors {
+                    return Err(FsError::Io);
+                }
+                match self.data.get(&l) {
+                    Some(s) => chunk.copy_from_slice(&s[..chunk.len()]),
+                    None => chunk.fill(0),
+                }
+            }
+            Ok(())
+        }
+
+        fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> Result<(), FsError> {
+            for (i, chunk) in buf.chunks(SECTOR_SIZE).enumerate() {
+                let l = lba + i as u64;
+                if l >= self.sectors {
+                    return Err(FsError::Io);
+                }
+                let mut s = [0u8; SECTOR_SIZE];
+                s[..chunk.len()].copy_from_slice(chunk);
+                self.data.insert(l, s);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn grows_user_past_primary_bitmap_with_growth_groups() {
+        let small = build_three_part_disk();
+        // 1.5 GiB card: far beyond the 8-block primary bitmap (262144 blocks = 1 GiB).
+        let card_sectors: u64 = 3 * 1024 * 1024;
+        let mut disk = SparseDisk {
+            sectors: card_sectors,
+            data: std::collections::BTreeMap::new(),
+        };
+        for (i, s) in small.data.chunks(SECTOR_SIZE).enumerate() {
+            if s.iter().any(|&b| b != 0) {
+                disk.write_sectors(i as u64, s).unwrap();
+            }
+        }
+        let mut vfs = VfsRouter::mount(&mut disk).expect("mount");
+        vfs.write_file(&mut disk, "/user/keep.txt", b"before")
+            .unwrap();
+        let (start, _) = vfs.user_extent().unwrap();
+
+        let bytes = vfs.expand_user_to_disk(&mut disk, card_sectors).unwrap();
+        let blocks = (card_sectors - start) / 8;
+        assert_eq!(bytes, blocks * DELTAFS_BLOCK_SIZE as u64);
+        assert_eq!(vfs.user_extent().unwrap(), (start, blocks * 8));
+
+        // Remount (version 2 superblock), old data intact, new space usable past 1 GiB.
+        let mut vfs = VfsRouter::mount(&mut disk).expect("remount grown volume");
+        let user_sb = start as usize;
+        let mut sb = [0u8; SECTOR_SIZE];
+        disk.read_sectors(user_sb as u64, &mut sb).unwrap();
+        assert_eq!(u32::from_le_bytes(sb[8..12].try_into().unwrap()), 2);
+        let mut buf = [0u8; 16];
+        let n = vfs
+            .read_file(&mut disk, "/user/keep.txt", &mut buf)
+            .unwrap();
+        assert_eq!(&buf[..n], b"before");
+        let mut stats = [unsafe { core::mem::zeroed() }; 3];
+        vfs.statfs(&mut disk, &mut stats);
+        // Free space excludes metadata and one bitmap block per growth group.
+        let groups = (blocks - 262_144).div_ceil(32_768);
+        assert!(stats[2].free_bytes <= (blocks - 30 - groups) * DELTAFS_BLOCK_SIZE as u64);
+        assert!(stats[2].free_bytes > 1024 * 1024 * 1024);
+
+        // Growth-group bitmap blocks are self-marked used and never handed out as data.
+        let g0 = start + 262_144 * 8;
+        let mut gbm = [0u8; SECTOR_SIZE];
+        disk.read_sectors(g0, &mut gbm).unwrap();
+        assert_eq!(gbm[0] & 1, 1);
+
+        // Fill the primary bitmap (user blocks 17..25): the next file must land in group 0,
+        // right after its bitmap block, and be tracked there.
+        let full = [0xFFu8; SECTOR_SIZE];
+        for sec in 0..8 * 8 {
+            disk.write_sectors(start + 17 * 8 + sec, &full).unwrap();
+        }
+        vfs.write_file(&mut disk, "/user/far.txt", b"beyond 1 GiB")
+            .unwrap();
+        let n = vfs.read_file(&mut disk, "/user/far.txt", &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"beyond 1 GiB");
+        disk.read_sectors(g0, &mut gbm).unwrap();
+        assert_eq!(
+            gbm[0] & 0b11,
+            0b11,
+            "block g0+1 allocated via the group bitmap"
+        );
+        let mut data = [0u8; SECTOR_SIZE];
+        disk.read_sectors(g0 + 8, &mut data).unwrap();
+        assert_eq!(&data[..12], b"beyond 1 GiB");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.12-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.12-rc.4`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -18,6 +18,7 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 | :--- | :--- | :--- | :--- |
 | **TBA-0** | Naprawa klawiatury (`bug-no3`) & Myszka USB HID | W toku *(mysz w QEMU + w aplikacjach + przeciąganie, `v0.7.2-rc.3`; HW niezweryfikowany)* | Działająca klawiatura USB na fizycznym RPi 3B (`drv-kbd` / DWC2) + pełna obsługa myszki (kursor, klikanie, scroll, drag) |
 | **TBA-1** | Boot Logo, Wybór Rozdzielczości, Pulpit, Stały Topbar z menu aplikacji, Dock Start, Ubuntu & Zasilanie | Wdrożony *(QEMU zweryfikowany)* | **Boot logo** podczas startu, **wybór rozdzielczości**, czcionka proporcjonalna inspirowana **Ubuntu**, Pulpit (zegar+data), **stały Topbar** (po **lewej**: `★` z Reset/Wyłącz + menu kontekstowe otwartej aplikacji; po **prawej**: czas/data, bateria, Wi-Fi/Ethernet `<..>`, Bluetooth; brak `CYBERDECK`), Dock LD róg bliżej krawędzi (`3×3` z nazwą `Start` + przypięte), okienko Start na środku, tryb 1 aplikacji ukrywający Dock (z Topbarem), liczniki `.hsapp`/`.dkex` w `Sys Info`, blur, animacje i kolorowe ikony z głębią |
+| **TBA-1.5** | **Automatyczne powiększanie `/user` na Raspberry Pi** | Wdrożony (`v0.7.12-rc.4`) | Przy pierwszym starcie na RPi z wolnym miejscem na karcie SD (≥ 64 MiB) partycja `/user` rośnie do końca karty z paskiem postępu na ekranie startowym, po czym system się restartuje; DeltaFS v2 z grupami bitmap (brak limitu 1 GiB) |
 | **TBA-2** | DWM & Renderowanie GPU (`V3D`) | Planowany | Desktop Window Manager (`dwm`) z akceleracją sprzętową VideoCore IV (`drv-v3d`), sprzętowym blurem, kursorem, kompozycją i animacjami 60 FPS (z fallbackiem CPU pod QEMU) |
 | **TBA-3** | Framework **Neutron** (z **CSS-podobnym** stylowaniem UI) | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (`libneutron.dylib`), w tym projektowanie wyglądu zbliżone do stron WWW (**CSS** layout/kolory/blur/animacje) |
 | **TBA-4** | System Multiuser (`root` & Użytkownicy) + **Ekran logowania** | Planowany | Konta `root` (`UID 0`) i użytkowników (`UID >= 1000`), pełny graficzny **ekran logowania** po Boot Logo, izolacja `/user/home/<user>` i uprawnień `Process`/`IPC`/`DeltaFS` |
@@ -123,6 +124,27 @@ Odświeżenie startu systemu, elastyczności wyświetlania oraz przeprojektowani
   - W menu `★`, w menu kontekstowym aplikacji, w `Ustawieniach` oraz w `Terminalu` (`reboot`/`shutdown`) dostępne są opcje **wyłączenia i resetu** systemu.
 - **Kryterium akceptacji:**
   - `./delta.sh ci` + zrzuty QEMU (`screendump`) potwierdzające: widoczne Boot Logo przy starcie, możliwość zmiany rozdzielczości z zapisem do konfiguracji, brak napisu `CYBERDECK`, czcionkę Ubuntu, właściwy układ stałego Topbara (po lewej `★` z Reset/Wyłącz + menu kontekstowe aplikacji, po prawej statusy), duży zegar + data na środku góry Pulpitu, Dock blisko lewego dolnego rogu (`3×3` nazwany `Start` + przypięte appki), wyśrodkowane małe okno Start z blurem oraz liczniki `.hsapp`/`.dkex`/`.dylib` przeniesione do `Sys Info`.
+
+---
+
+### TBA-1.5 — Automatyczne powiększanie partycji `/user` na Raspberry Pi *(Wdrożony, `v0.7.12-rc.4`)*
+Obraz karty SD (`tools/mk_sdcard.py`, 64 MiB) nagrany na większą kartę zostawiał resztę karty nieużywaną, a ręczne `expand` w Terminalu było ograniczone do 1 GiB przez wstępnie zaalokowaną bitmapę DeltaFS.
+
+- **Wykrywanie (kompozytor, zaraz po logo startowym):**
+  - `SysCaps.board_name` zawiera „Raspberry Pi” i `MSG_VFS_USER_GROW_INFO = 0x309` (odpowiedź: `offset` = rozmiar karty w sektorach z CSD `drv-sd`, `shm_id` = koniec partycji `/user`) pokazuje ≥ 64 MiB nieprzydzielonego miejsca za `/user`.
+  - Próg chroni obrazy testowe 64 MiB (3 MiB wolnego ogona), więc QEMU i CI startują bez zmian.
+- **Ekran postępu:**
+  - Logo, pasek postępu w kolorze systemu, `"/user: X MiB -> Y MiB  N%"` i komunikat „nie wyłączaj zasilania” (EN/PL).
+  - 20 kroków przyrostowych `MSG_VFS_EXPAND_USER`, potem „Gotowe – ponowne uruchamianie…” i reset.
+  - Przy błędzie system zostawia obecny rozmiar i startuje dalej.
+- **DeltaFS v2 — grupy bitmap:**
+  - Bloki poza zasięgiem bitmapy głównej (`bitmap_blocks × 32768`) tworzą grupy po 32768 bloków (128 MiB). Pierwszy blok każdej grupy to jej bitmapa, oznaczona jako zajęta w sobie samej (jak grupy bloków w ext2).
+  - Bloki bitmap grup są zapisywane przed zapisem superbloku przez dziennik, więc awaria w trakcie zostawia stary rozmiar.
+  - Wolumen z grupami ma wersję superbloku `2`, więc czytniki tylko v1 odmawiają montowania, zamiast źle czytać bitmapę. Bez grup pozostaje `1`, w pełni zgodny wstecz.
+- **Weryfikacja:**
+  - Test hosta: karta 1,5 GiB, alokacja za 1 GiB przez bitmapę grupy, remount v2.
+  - QEMU: obraz 256 MiB → `/user` ≈ 215 MiB; obraz 2 GiB → `/user` ≈ 2 GiB, z restartem i zapisem pliku po restarcie.
+- ⏳ Potwierdzenie na fizycznym RPi 3B z kartą microSD ≥ 8 GB.
 
 ---
 

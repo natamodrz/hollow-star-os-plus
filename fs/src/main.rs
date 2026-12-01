@@ -9,8 +9,8 @@
 use libdelta::delta_abi::{
     IpcMessage, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, MSG_VFS_ACK, MSG_VFS_EXPAND_USER,
     MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_STAT,
-    MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_SD, SVC_VFS, SdIoPacket, VfsPacket, VfsPartitionStat,
-    errno, pack_msg, unpack_msg,
+    MSG_VFS_STATFS, MSG_VFS_USER_GROW_INFO, MSG_VFS_WRITE_FILE, SVC_SD, SVC_VFS, SdIoPacket,
+    VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 use vfs_core::VfsRouter;
 use vfs_core::block::{BlockDevice, FsError, SECTOR_SIZE};
@@ -194,11 +194,17 @@ fn delta_main() -> usize {
                 };
             }
             MSG_VFS_STATFS => handle_statfs(&vfs, &mut blk, &mut pkt),
+            MSG_VFS_USER_GROW_INFO => {
+                pkt.offset = blk.total_sectors;
+                pkt.shm_id = vfs.user_extent().map_or(0, |(start, count)| start + count);
+                pkt.status = 0;
+            }
             MSG_VFS_EXPAND_USER => {
-                let target_sectors = if pkt.offset > 0 {
-                    pkt.offset
-                } else {
-                    blk.total_sectors
+                let target_sectors = match (pkt.offset, blk.total_sectors) {
+                    (0, card) => card,
+                    // Never grow past the physical card.
+                    (want, card) if card > 0 => want.min(card),
+                    (want, _) => want,
                 };
                 match vfs.expand_user_to_disk(&mut blk, target_sectors) {
                     Ok(bytes) => {

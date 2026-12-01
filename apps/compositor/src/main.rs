@@ -46,6 +46,11 @@ const SYS_ACT_SETUP: u8 = 242;
 const SYS_ACT_REBOOT: u8 = 243;
 const SYS_ACT_SHUTDOWN: u8 = 244;
 const SYS_ACT_USBDIAG: u8 = 245;
+/// Grow `/user` on boot only when at least 64 MiB of the SD card is unpartitioned (the
+/// 64 MiB test images keep a small tail and must boot unchanged).
+const GROW_MIN_FREE_SECTORS: u64 = 64 * 2048;
+/// Progress steps of the `/user` growth (each one an incremental `MSG_VFS_EXPAND_USER`).
+const GROW_STEPS: u32 = 20;
 
 const DESKTOP_START_ACTION: u8 = 200;
 
@@ -145,6 +150,7 @@ fn delta_main() -> usize {
 
     play_boot_chime(audio, comp.cfg.volume, comp.cfg.audio_route);
     comp.animate_boot_logo(&mut fb_canvas);
+    comp.maybe_grow_user_partition(&mut fb_canvas, vfs, uart);
 
     libdelta::print_via(
         uart,
@@ -723,6 +729,131 @@ impl CompositorState {
         let req = pack_msg(MSG_FB_PRESENT, &pkt);
         let mut reply = IpcMessage::new(0);
         let _ = libdelta::port_call(self.fb_port, &req, &mut reply);
+    }
+
+    /// First-boot `/user` growth on a Raspberry Pi: if the SD card has at least
+    /// [`GROW_MIN_FREE_SECTORS`] unpartitioned after `/user` (an image flashed onto a bigger
+    /// card), grow the partition and its DeltaFS volume to the end of the card in steps with a
+    /// progress bar on the boot screen, then reboot. Any error leaves the old size and boots on.
+    fn maybe_grow_user_partition(&self, c: &mut Canvas, vfs: usize, uart: usize) {
+        if !self.caps.board_name_str().contains("Raspberry Pi") {
+            return;
+        }
+        let Ok((card, end)) = libdelta::vfs_user_grow_info(vfs) else {
+            return;
+        };
+        if end == 0 || card <= end || card - end < GROW_MIN_FREE_SECTORS {
+            return;
+        }
+        libdelta::print_via(
+            uart,
+            "[el0/compositor] Growing /user to the end of the SD card...\n",
+        );
+        let lang = self.cfg.lang;
+        let mib = |sectors: u64| (sectors / 2048) as u32;
+        let (start_mib, card_mib) = (mib(end), mib(card));
+        for step in 0..=GROW_STEPS {
+            let done = u64::from(step);
+            let target = end + (card - end) * done / u64::from(GROW_STEPS);
+            if step > 0 && libdelta::vfs_expand_user(vfs, target).is_err() {
+                self.draw_grow_screen(
+                    c,
+                    step * 100 / GROW_STEPS,
+                    tr(
+                        lang,
+                        "Could not grow /user - starting with the current size",
+                        "Nie udalo sie powiekszyc /user - start z obecnym rozmiarem",
+                    ),
+                    start_mib,
+                    card_mib,
+                    true,
+                );
+                libdelta::print_via(uart, "[el0/compositor] /user growth failed\n");
+                sleep_ms(2_500);
+                return;
+            }
+            self.draw_grow_screen(
+                c,
+                step * 100 / GROW_STEPS,
+                tr(
+                    lang,
+                    "Expanding /user to use the whole SD card - do not power off",
+                    "Rozszerzanie /user na cala karte SD - nie wylaczaj zasilania",
+                ),
+                start_mib,
+                card_mib,
+                false,
+            );
+        }
+        self.draw_grow_screen(
+            c,
+            100,
+            tr(
+                lang,
+                "Done - restarting...",
+                "Gotowe - ponowne uruchamianie...",
+            ),
+            start_mib,
+            card_mib,
+            false,
+        );
+        libdelta::print_via(uart, "[el0/compositor] /user grown; rebooting\n");
+        sleep_ms(1_200);
+        libdelta::reboot();
+    }
+
+    fn draw_grow_screen(
+        &self,
+        c: &mut Canvas,
+        percent: u32,
+        status: &str,
+        from_mib: u32,
+        to_mib: u32,
+        failed: bool,
+    ) {
+        let cx = (self.fb_w / 2) as i32;
+        let cy = (self.fb_h / 2) as i32 - 22;
+        c.set_origin(0, 0);
+        c.clear(BG);
+        c.fill_rect_alpha(cx - 84, cy - 52, 168, 104, 0x001E_2942, 90);
+        c.draw_arc_star(cx, cy, 38, ACCENT_YELLOW, ACCENT_AMBER);
+        c.draw_text_centered(cx, cy + 44, "HOLLOW STAR OS+", TEXT, 1);
+
+        let bar_w = 280i32;
+        let bar_x = cx - bar_w / 2;
+        let bar_y = cy + 72;
+        c.draw_arc_box(
+            bar_x,
+            bar_y,
+            bar_w,
+            10,
+            ArcSharpStyle::cyberdeck_card(),
+            PANEL,
+            BORDER,
+            BORDER,
+        );
+        let fill_w = (bar_w - 4) * percent.min(100) as i32 / 100;
+        if fill_w > 0 {
+            c.fill_gradient_h(bar_x + 2, bar_y + 2, fill_w, 6, ACCENT_YELLOW, ACCENT_AMBER);
+        }
+        let mut line = [0u8; 64];
+        let mut w = BufWriter::new(&mut line);
+        w.str("/user: ");
+        w.u32(from_mib);
+        w.str(" MiB -> ");
+        w.u32(to_mib);
+        w.str(" MiB   ");
+        w.u32(percent.min(100));
+        w.str("%");
+        c.draw_text_centered(cx, bar_y + 20, w.as_str(), MUTED, 1);
+        c.draw_text_centered(
+            cx,
+            bar_y + 42,
+            status,
+            if failed { WARN_RED } else { TEXT },
+            1,
+        );
+        self.flush_fb(self.cfg.brightness);
     }
 
     /// Clean animated Boot Logo splash shown before first Setup/Desktop session (no Topbar).

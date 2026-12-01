@@ -1,4 +1,4 @@
-//! DeltaFS v1 — BeOS BFS-inspired journaling filesystem for Hollow Star OS+.
+//! DeltaFS (v1, v2 with growth groups) — BeOS BFS-inspired journaling filesystem for Hollow Star OS+.
 //!
 //! Layout (`4096`-byte blocks, `8` sectors/block):
 //! - Block `0`: Superblock (`DELTAFS1`, CRC32-verified, partition role `System`/`User`, volume label)
@@ -6,12 +6,19 @@
 //! - Blocks `bitmap_start..`: Block allocation bitmap (reserved up to 16 blocks for online growth)
 //! - Blocks `inode_table_start..`: 128-byte Inode table (`1` = root directory `/`)
 //! - Blocks `data_start..`: Extent-mapped file contents and 128-byte directory entry blocks
+//! - **Growth groups (format version 2):** blocks beyond the primary bitmap's reach
+//!   (`bitmap_blocks * 32768`) form groups of `32768` blocks (128 MiB) whose FIRST block is the
+//!   group's own allocation bitmap (marked used in itself), like ext2 block groups. The layout is
+//!   derived from existing superblock fields; a volume using groups is written as version `2`
+//!   so v1-only readers refuse to mount it instead of misreading the bitmap.
 
 use crate::block::{BlockDevice, FsError, SECTOR_SIZE};
 
 pub const DELTAFS_MAGIC: &[u8; 8] = b"DELTAFS1";
 pub const DELTAFS_BLOCK_SIZE: usize = 4096;
 const SECTORS_PER_BLOCK: u64 = (DELTAFS_BLOCK_SIZE / SECTOR_SIZE) as u64;
+/// Blocks tracked by one bitmap block (`4096 * 8`).
+const BITS_PER_BITMAP_BLOCK: u64 = (DELTAFS_BLOCK_SIZE * 8) as u64;
 
 const JOURNAL_MAGIC: &[u8; 4] = b"DLTX";
 const JOURNAL_STATE_FREE: u32 = 0;
@@ -387,20 +394,59 @@ impl DeltaFsVolume {
         Err(FsError::NotFound)
     }
 
-    /// Expands this DeltaFS volume cleanly to `new_total_blocks` (capped by pre-allocated bitmap capacity).
+    /// Blocks addressable by the primary bitmap (`bitmap_start..+bitmap_blocks`).
+    fn primary_capacity(&self) -> u64 {
+        self.bitmap_blocks * BITS_PER_BITMAP_BLOCK
+    }
+
+    /// Absolute bitmap block and bit index tracking block `b`: the primary bitmap below
+    /// [`Self::primary_capacity`], else the first block of `b`'s growth group.
+    fn bitmap_location(&self, b: u64) -> (u64, usize) {
+        let cap = self.primary_capacity();
+        if b < cap {
+            (
+                self.bitmap_start + b / BITS_PER_BITMAP_BLOCK,
+                (b % BITS_PER_BITMAP_BLOCK) as usize,
+            )
+        } else {
+            let rel = b - cap;
+            (
+                cap + (rel / BITS_PER_BITMAP_BLOCK) * BITS_PER_BITMAP_BLOCK,
+                (rel % BITS_PER_BITMAP_BLOCK) as usize,
+            )
+        }
+    }
+
+    /// Expands this DeltaFS volume to `new_total_blocks`. Space beyond the primary bitmap is
+    /// tracked by growth groups whose bitmap blocks are written (zeroed, self-marked used) before
+    /// the journaled superblock update, so a crash leaves the old size intact.
     pub fn expand_to_blocks<B: BlockDevice>(
         &mut self,
         dev: &mut B,
         new_total_blocks: u64,
     ) -> Result<u64, FsError> {
-        let max_bitmap_blocks = self.bitmap_blocks * (DELTAFS_BLOCK_SIZE as u64) * 8;
-        let target = new_total_blocks.min(max_bitmap_blocks);
+        let target = new_total_blocks;
         if target <= self.total_blocks {
             return Ok(self.total_blocks);
         }
+        let cap = self.primary_capacity();
+        let mut group_meta = 0u64;
+        if target > cap {
+            // First group whose start lies in the newly added range.
+            let first_new = self.total_blocks.max(cap);
+            let mut g_start =
+                cap + (first_new - cap).div_ceil(BITS_PER_BITMAP_BLOCK) * BITS_PER_BITMAP_BLOCK;
+            let mut gbm = [0u8; DELTAFS_BLOCK_SIZE];
+            gbm[0] = 1; // bit 0 = the group bitmap block itself
+            while g_start < target {
+                write_block(dev, g_start, &gbm)?;
+                group_meta += 1;
+                g_start += BITS_PER_BITMAP_BLOCK;
+            }
+        }
         let added = target - self.total_blocks;
         self.total_blocks = target;
-        self.free_blocks += added;
+        self.free_blocks += added - group_meta;
         self.journal_seq += 1;
 
         let mut sb_blk = [0u8; DELTAFS_BLOCK_SIZE];
@@ -415,7 +461,7 @@ impl DeltaFsVolume {
         }
         let version = read_u32(blk, 8);
         let block_size = read_u32(blk, 12);
-        if version != 1 || block_size as usize != DELTAFS_BLOCK_SIZE {
+        if !(version == 1 || version == 2) || block_size as usize != DELTAFS_BLOCK_SIZE {
             return Err(FsError::InvalidFs);
         }
         let stored_crc = read_u32(blk, 144);
@@ -448,7 +494,13 @@ impl DeltaFsVolume {
     fn encode_superblock(&self, blk: &mut [u8; DELTAFS_BLOCK_SIZE]) {
         blk.fill(0);
         blk[0..8].copy_from_slice(DELTAFS_MAGIC);
-        write_u32(blk, 8, 1);
+        // Version 2 = growth groups in use (see module docs); v1 readers must not mount it.
+        let version = if self.total_blocks > self.primary_capacity() {
+            2
+        } else {
+            1
+        };
+        write_u32(blk, 8, version);
         write_u32(blk, 12, DELTAFS_BLOCK_SIZE as u32);
         write_u64(blk, 16, self.total_blocks);
         write_u64(blk, 24, self.free_blocks);
@@ -602,12 +654,11 @@ impl DeltaFsVolume {
         let mut cur_bm_blk = u64::MAX;
 
         for b in self.data_start..self.total_blocks {
-            let bm_blk = b / (DELTAFS_BLOCK_SIZE as u64 * 8);
+            let (bm_blk, bit_in_blk) = self.bitmap_location(b);
             if bm_blk != cur_bm_blk {
-                read_block(dev, self.bitmap_start + bm_blk, &mut bm)?;
+                read_block(dev, bm_blk, &mut bm)?;
                 cur_bm_blk = bm_blk;
             }
-            let bit_in_blk = (b as usize) % (DELTAFS_BLOCK_SIZE * 8);
             let is_used = (bm[bit_in_blk / 8] >> (bit_in_blk % 8)) & 1 != 0;
             if !is_used {
                 if run_len == 0 {
@@ -654,18 +705,17 @@ impl DeltaFsVolume {
 
         for rel in 0..u64::from(count) {
             let b = start_block + rel;
-            let bm_blk = b / (DELTAFS_BLOCK_SIZE as u64 * 8);
-            if bm_blk >= self.bitmap_blocks {
+            if b >= self.total_blocks {
                 return Err(FsError::NoSpace);
             }
+            let (bm_blk, bit) = self.bitmap_location(b);
             if bm_blk != loaded_blk {
                 if loaded_blk != u64::MAX {
-                    write_block(dev, self.bitmap_start + loaded_blk, &bm)?;
+                    write_block(dev, loaded_blk, &bm)?;
                 }
-                read_block(dev, self.bitmap_start + bm_blk, &mut bm)?;
+                read_block(dev, bm_blk, &mut bm)?;
                 loaded_blk = bm_blk;
             }
-            let bit = (b as usize) % (DELTAFS_BLOCK_SIZE * 8);
             if used {
                 bm[bit / 8] |= 1 << (bit % 8);
             } else {
@@ -673,7 +723,7 @@ impl DeltaFsVolume {
             }
         }
         if loaded_blk != u64::MAX {
-            write_block(dev, self.bitmap_start + loaded_blk, &bm)?;
+            write_block(dev, loaded_blk, &bm)?;
         }
         Ok(())
     }

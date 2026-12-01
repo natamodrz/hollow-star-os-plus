@@ -44,6 +44,9 @@ pub const MSG_VFS_MKDIR: u64 = 0x305;
 pub const MSG_VFS_REMOVE: u64 = 0x306;
 pub const MSG_VFS_STATFS: u64 = 0x307;
 pub const MSG_VFS_EXPAND_USER: u64 = 0x308;
+/// `/user` growth query. Reply: `offset` = SD card size in sectors, `shm_id` = end LBA
+/// (exclusive) of the `/user` partition (`0` if not mounted).
+pub const MSG_VFS_USER_GROW_INFO: u64 = 0x309;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).

@@ -77,7 +77,9 @@ Komunikacja między serwerami sterowników, systemami plików i aplikacjami opie
 4. **Serwer VFS i separacja 3 partycji (`fs/`, `vfsd`, `svc.vfs`):**
    - Partycja 1 (`0x0C` **FAT32/VFAT**) -> **`/boot`** (pliki startowe RPi: `bootcode.bin`, `start.elf`, `fixup.dat`, DTBs z długimi nazwami LFN, `config.txt`, `kernel8.img`).
    - Partycja 2 (`0xDF` **DeltaFS**, `ROLE_SYSTEM`) -> **`/system`** (`/system/bin/{shell,compositor}.elf`, `/system/lib/libdelta_kit.dylib`, `/system/Library/Extensions/*.dkex/` (`Info.plist` + `exec`), `/system/apps/{Setup,Launcher,Terminal,Apps,Hello}.hsapp/`).
-   - Partycja 3 (`0xDF` **DeltaFS**, `ROLE_USER`) -> **`/user`** (`/user/config/os.cfg`, `/user/notes/`, `/user/media/`, `/user/apps/`), z dziennikowaniem write-ahead log (**WAL**) oraz możliwością dynamicznego rozszerzania partycji do końca karty SD (`MSG_VFS_EXPAND_USER`).
+   - Partycja 3 (`0xDF` **DeltaFS**, `ROLE_USER`) -> **`/user`** (`/user/config/os.cfg`, `/user/notes/`, `/user/media/`, `/user/apps/`), z dziennikowaniem write-ahead log (**WAL**) oraz możliwością dynamicznego rozszerzania partycji do końca karty SD (`MSG_VFS_EXPAND_USER`, zapytanie `MSG_VFS_USER_GROW_INFO = 0x309`).
+     - **Automatyczne powiększanie (TBA-1.5):** przy starcie na Raspberry Pi kompozytor powiększa `/user` do końca karty, jeśli zostało ≥ 64 MiB nieprzydzielonego miejsca. Pokazuje pasek postępu na ekranie startowym, a potem restartuje system.
+     - **DeltaFS v2 (grupy bitmap):** bloki poza zasięgiem bitmapy głównej (`bitmap_blocks × 32768`) tworzą grupy po 128 MiB, a pierwszy blok każdej grupy to jej bitmapa. Superblok wolumenu z grupami ma wersję `2`, więc czytniki v1 go nie zamontują.
    - Przestrzenie wirtualne `/dev` (`uart0`, `sd0`, `fb0`, `audio0`) oraz `/proc` (`/proc/version`, `/proc/mounts`, `/proc/partitions`).
 
 ---
