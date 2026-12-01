@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Hollow Star OS+ v0.7.2-rc.3 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
+# Hollow Star OS+ v0.7.3-rc.3 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
 # Usage:
 #   ./test-rc1.sh [--auto]   Non-blocking automated E2E verification (QMP screendump + USB-HID + UART + Audio + DeltaFS)
 #   ./test-rc1.sh --gui      Interactive QEMU Cocoa/GUI window with CoreAudio, USB keyboard + tablet & user-net

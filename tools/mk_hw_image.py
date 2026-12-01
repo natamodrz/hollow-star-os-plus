@@ -105,8 +105,32 @@ def build_config_txt(board: str, uart: str) -> bytes:
 
 
 def main() -> int:
+    examples = """\
+Przykłady użycia / Usage examples:
+  1) Pełny kreator (zalecane — kompiluje kernel + userland i buduje obraz):
+     ./build-test-image.sh --board raspi3b --uart pl011 --no-flash
+     ./build-test-image.sh --board raspi02w --uart mini --no-flash
+
+  2) Bezpośrednie uruchomienie mk_hw_image.py (po wcześniejszym zbudowaniu kernel8.img i userlandu):
+     PYTHONPATH=tools python3 tools/mk_hw_image.py \\
+       --board raspi3b \\
+       --uart pl011 \\
+       --kernel-img target/kernel8.img \\
+       --userland-dir target/userland/aarch64-unknown-none/release \\
+       --out target/hollow-star-os-plus-raspi3b-pl011-hw-test.img
+
+  3) Tryb offline (z lokalnym cache firmware RPi bez pobierania z internetu):
+     PYTHONPATH=tools python3 tools/mk_hw_image.py \\
+       --board raspi02w --uart pl011 \\
+       --kernel-img target/kernel8-hw-raspi02w.img \\
+       --userland-dir target/userland/aarch64-unknown-none/release \\
+       --firmware-dir target/rpi-firmware --skip-firmware-download \\
+       --out target/hollow-star-os-plus-raspi02w-pl011-hw-test.img
+"""
     parser = argparse.ArgumentParser(
-        description="Build local real-hardware test SD image for Raspberry Pi 3B / Zero 2 W."
+        description="Build local real-hardware test SD image for Raspberry Pi 3B / Zero 2 W.",
+        epilog=examples,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--board",

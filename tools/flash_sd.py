@@ -245,24 +245,170 @@ def resolve_selection(choice: str, disks: list[DiskEntry]) -> DiskEntry | None:
     return None
 
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+SUPPORTED_BOARDS = [
+    ("raspi3b", "Raspberry Pi 3B (BCM2837, 4x Cortex-A53, 1 GB RAM)"),
+    ("raspi02w", "Raspberry Pi Zero 2 W (RP3A0 / BCM2837, 4x Cortex-A53, 512 MB RAM)"),
+]
+
+UART_MODES = [
+    ("pl011", "PL011 / UART0 (GPIO 14/15 — zalecany)"),
+    ("mini", "Mini-UART / UART1 (GPIO 14/15)"),
+]
+
+
+def select_device_and_build(
+    board_arg: str,
+    uart_arg: str,
+    *,
+    skip_fw_download: bool,
+    no_build: bool,
+) -> Path:
+    board = board_arg
+    uart = uart_arg
+
+    if not board:
+        if not sys.stdin.isatty():
+            board = "raspi3b"
+        else:
+            print("")
+            print("==================================================================")
+            print("  Etap 1/2: Wybór urządzenia docelowego Hollow Star OS+")
+            print("==================================================================")
+            for idx, (slug, desc) in enumerate(SUPPORTED_BOARDS, start=1):
+                default_tag = " [domyślna]" if idx == 1 else ""
+                print(f"  [{idx}] {desc} ({slug}){default_tag}")
+            try:
+                ans = input("Wybierz urządzenie [1]: ").strip()
+            except EOFError:
+                ans = "1"
+            if ans in ("2", "raspi02w", "zero2w"):
+                board = "raspi02w"
+            else:
+                board = "raspi3b"
+
+    if not uart:
+        if not sys.stdin.isatty():
+            uart = "pl011"
+        else:
+            print("")
+            print("Wybierz tryb konsoli UART (GPIO 14/15):")
+            for idx, (slug, desc) in enumerate(UART_MODES, start=1):
+                print(f"  [{idx}] {desc} ({slug})")
+            try:
+                u_ans = input("Wybór UART [1]: ").strip()
+            except EOFError:
+                u_ans = "1"
+            uart = "mini" if u_ans in ("2", "mini") else "pl011"
+
+    out_img = REPO_ROOT / "target" / f"hollow-star-os-plus-{board}-{uart}-hw-test.img"
+    if no_build and out_img.exists():
+        print(f"[flash] Używam istniejącego obrazu (--no-build): {out_img}")
+        return out_img
+
+    builder = REPO_ROOT / "build-test-image.sh"
+    if not builder.exists():
+        print(f"[flash] Brak skryptu budującego: {builder}", file=sys.stderr)
+        raise SystemExit(1)
+
+    cmd = [
+        str(builder),
+        "--board",
+        board,
+        "--uart",
+        uart,
+        "--out",
+        str(out_img),
+        "--no-flash",
+    ]
+    if skip_fw_download:
+        cmd.append("--skip-firmware-download")
+
+    print("")
+    print(f"[flash] Buduję Hollow Star OS+ dla '{board}' (UART={uart})...")
+    subprocess.run(cmd, cwd=REPO_ROOT, check=True)
+    return out_img
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="List disks and flash Hollow Star OS+ test image.")
+    examples = """\
+Przykłady użycia / Usage examples:
+  1) Pełny kreator (Etap 1: wybór urządzenia + budowanie -> Etap 2: flashowanie SD):
+     python3 tools/flash_sd.py
+
+  2) Wskazanie urządzenia z linii poleceń + interaktywne flashowanie:
+     python3 tools/flash_sd.py --board raspi3b --uart pl011
+     python3 tools/flash_sd.py --board raspi02w --uart mini --disk /dev/disk4
+
+  3) Wgranie gotowego obrazu .img (pomija Etap 1):
+     python3 tools/flash_sd.py --image target/hollow-star-os-plus-raspi3b-pl011-hw-test.img
+
+  4) Tylko lista wykrytych dysków:
+     python3 tools/flash_sd.py --list
+"""
+    parser = argparse.ArgumentParser(
+        description="Select target device, build Hollow Star OS+ hardware image, and flash SD card.",
+        epilog=examples,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--list", action="store_true", help="Only list detected disks and exit")
-    parser.add_argument("--image", type=Path, help="Path to built .img file")
+    parser.add_argument(
+        "--board",
+        choices=["raspi3b", "raspi02w"],
+        default="",
+        help="Target device to build for when --image is not provided",
+    )
+    parser.add_argument(
+        "--uart",
+        choices=["pl011", "mini"],
+        default="",
+        help="Serial console UART mode (default: pl011)",
+    )
+    parser.add_argument(
+        "--skip-firmware-download",
+        action="store_true",
+        help="Pass --skip-firmware-download when building image",
+    )
+    parser.add_argument(
+        "--no-build",
+        action="store_true",
+        help="Reuse existing target/<board>-<uart> image if present instead of rebuilding",
+    )
+    parser.add_argument("--image", type=Path, help="Path to already built .img file (skips Stage 1)")
     parser.add_argument("--disk", type=str, default="", help="Pre-selected target disk (e.g. /dev/disk4 or /dev/sdb)")
     parser.add_argument("--yes", action="store_true", help="Skip confirmation prompt when --disk is given")
     args = parser.parse_args()
 
     os_kind = detect_os()
-    disks = list_disks(os_kind)
-    print_disks(os_kind, disks)
-
     if args.list:
+        disks = list_disks(os_kind)
+        print_disks(os_kind, disks)
         return 0
 
-    if not args.image or not args.image.exists():
-        print(f"[flash] Brak pliku obrazu: {args.image}", file=sys.stderr)
+    image_path = args.image
+    if image_path is None:
+        try:
+            image_path = select_device_and_build(
+                args.board,
+                args.uart,
+                skip_fw_download=args.skip_firmware_download,
+                no_build=args.no_build,
+            )
+        except subprocess.CalledProcessError as exc:
+            print(f"[flash] Błąd podczas budowania obrazu: {exc}", file=sys.stderr)
+            return 1
+
+    if not image_path.exists():
+        print(f"[flash] Brak pliku obrazu: {image_path}", file=sys.stderr)
         return 1
+
+    print("")
+    print("==================================================================")
+    print("  Etap 2/2: Wykrywanie dysków i zapis na kartę microSD")
+    print("==================================================================")
+    disks = list_disks(os_kind)
+    print_disks(os_kind, disks)
 
     target: DiskEntry | None = None
     if args.disk:
@@ -289,7 +435,7 @@ def main() -> int:
             except EOFError:
                 return 0
             if ans == "" or ans == "0" or ans.lower() in ("q", "quit", "exit"):
-                print(f"[flash] Pominięto nagrywanie. Obraz zapisano lokalnie w: {args.image}")
+                print(f"[flash] Pominięto nagrywanie. Obraz zapisano lokalnie w: {image_path}")
                 return 0
             cand = resolve_selection(ans, disks)
             if cand is None:
@@ -309,11 +455,11 @@ def main() -> int:
             target = cand
             break
 
-    img_mb = args.image.stat().st_size / (1024 * 1024)
+    img_mb = image_path.stat().st_size / (1024 * 1024)
     if not args.yes:
         try:
             conf = input(
-                f"Czy NA PEWNO nadpisać {target.dev} ({target.human_size()}, {target.model}) obrazem {args.image.name} ({img_mb:.0f} MiB)? [tak/N]: "
+                f"Czy NA PEWNO nadpisać {target.dev} ({target.human_size()}, {target.model}) obrazem {image_path.name} ({img_mb:.0f} MiB)? [tak/N]: "
             ).strip()
         except EOFError:
             return 0
@@ -322,7 +468,7 @@ def main() -> int:
             return 0
 
     try:
-        unmount_and_flash(os_kind, target, args.image)
+        unmount_and_flash(os_kind, target, image_path)
     except subprocess.CalledProcessError as exc:
         print(f"[flash] Błąd podczas zapisu na {target.dev}: {exc}", file=sys.stderr)
         return 1
