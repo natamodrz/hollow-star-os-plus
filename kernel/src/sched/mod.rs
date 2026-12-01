@@ -16,7 +16,7 @@ pub use priority::Priority;
 
 pub const MAX_CORES: usize = 4;
 pub const MAX_THREADS: usize = 64;
-const STACK_PAGES_PER_THREAD: usize = 4; // 16 KiB EL1 kernel stack
+const STACK_PAGES_PER_THREAD: usize = 8; // 32 KiB EL1 kernel stack
 
 /// Lifecycle state of a kernel or EL0 user thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

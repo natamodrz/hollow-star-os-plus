@@ -105,6 +105,7 @@ fn report_fatal_exception(label: &str, tf: &TrapFrame, kind: u64) -> ! {
         arch::halt();
     }
     let core = arch::core_id();
+    let (tid, pid, _) = sched::current_thread_info();
     let ec = (tf.esr_el1 >> 26) & 0x3F;
     let iss = tf.esr_el1 & 0x01FF_FFFF;
     let mut console = board::emergency_console();
@@ -112,7 +113,8 @@ fn report_fatal_exception(label: &str, tf: &TrapFrame, kind: u64) -> ! {
         let mut out = console.writer();
         let _ = writeln!(
             out,
-            "\nKERNEL PANIC [core {core}]: {label} (vector={kind}, EC={ec:#x}, ISS={iss:#x})"
+            "\nKERNEL PANIC [core {core}]: {label} (vector={kind}, EC={ec:#x}, ISS={iss:#x}, tid={}, pid={})",
+            tid.0, pid
         );
         let _ = writeln!(
             out,

@@ -45,6 +45,17 @@ impl ShmRegion {
         }
     }
 
+    fn reset(&mut self) {
+        self.in_use = false;
+        self.id = 0;
+        self.owner_pid = 0;
+        self.size_bytes = 0;
+        self.num_pages = 0;
+        self.frames.fill(PhysAddr(0));
+        self.allowed_pids.fill(0);
+        self.mappings.fill(None);
+    }
+
     fn is_authorized(&self, pid: u64) -> bool {
         self.owner_pid == pid || self.allowed_pids.contains(&pid)
     }
@@ -86,7 +97,8 @@ pub fn create(owner_pid: u64, ttbr0: PhysAddr, size_bytes: usize) -> Result<(u64
     let id = table.next_id;
     table.next_id += 1;
     let region = &mut table.regions[slot];
-    *region = ShmRegion::empty();
+    // Reset in-place so the 16+ KiB `ShmRegion` is never constructed on the EL1 stack.
+    region.reset();
     region.in_use = true;
     region.id = id;
     region.owner_pid = owner_pid;
