@@ -68,6 +68,16 @@ const HCINT_XACTERR: u32 = 1 << 7;
 const HCINT_BBLERR: u32 = 1 << 8;
 const HCINT_DATATGLERR: u32 = 1 << 10;
 
+const HFNUM: usize = 0x408;
+const HCCHAR_CHENA: u32 = 1 << 31;
+const HCCHAR_ODDFRM: u32 = 1 << 29;
+/// Wall-clock limits (spin counts were far too short on a real 1.2 GHz Cortex-A53: a hub may
+/// NAK the status stage of `SET_CONFIGURATION` for several ms while it configures).
+const CTRL_TIMEOUT_MS: u64 = 250;
+const INTR_TIMEOUT_MS: u64 = 4;
+const SPLIT_TIMEOUT_MS: u64 = 8;
+/// Retries for transaction errors (`XactErr`) / timeouts, like the hardware error counter in Linux.
+const XACT_RETRIES: u32 = 3;
 const HCSPLT_SPLTENA: u32 = 1 << 31;
 const HCSPLT_COMPSPLT: u32 = 1 << 16;
 
@@ -274,6 +284,25 @@ impl Line {
     }
 }
 
+/// Most significant failure reason in an `HCINTn` value (for the on-screen log).
+fn hcint_name(h: u32) -> &'static str {
+    if (h & HCINT_STALL) != 0 {
+        "STALL"
+    } else if (h & HCINT_BBLERR) != 0 {
+        "BABBLE"
+    } else if (h & HCINT_XACTERR) != 0 {
+        "XACTERR"
+    } else if (h & HCINT_DATATGLERR) != 0 {
+        "TOGGLE"
+    } else if (h & HCINT_NYET) != 0 {
+        "NYET"
+    } else if (h & HCINT_NAK) != 0 {
+        "NAK"
+    } else {
+        "HALT"
+    }
+}
+
 fn speed_name(spd: u32) -> &'static str {
     match spd {
         0 => "HS",
@@ -348,12 +377,6 @@ impl Dwc2Host {
         unsafe { write_volatile((self.base + off) as *mut u32, val) }
     }
 
-    fn spin_delay(&self, iters: u32) {
-        for _ in 0..iters {
-            core::hint::spin_loop();
-        }
-    }
-
     fn delay_ms(&self, ms: u64) {
         let end = Self::now_ms().saturating_add(ms.max(1));
         while Self::now_ms() < end {
@@ -372,7 +395,6 @@ impl Dwc2Host {
     }
 
     fn halt_ch0(&self) {
-        self.last_hcint.set(self.read(HCINT0));
         let ch = self.read(HCCHAR0);
         if (ch & (1 << 31)) != 0 {
             self.write(HCCHAR0, (ch & !(1 << 31)) | (1 << 30));
@@ -403,7 +425,8 @@ impl Dwc2Host {
         self.delay_ms(10);
 
         // Force Host mode, enable Buffer DMA mode (`GAHBCFG.DMAEn`), configure FIFOs & clocks.
-        self.write(GAHBCFG, 1 << 5);
+        // Buffer DMA (`DMAEn`) with INCR4 AHB bursts, as Linux `dwc2` uses on BCM283x.
+        self.write(GAHBCFG, (1 << 5) | (3 << 1));
         let mut gusb = self.read(GUSBCFG);
         gusb &= !((1 << 29) | (1 << 30) | (0xF << 10));
         gusb |= (1 << 29) | (5 << 10); // Force host mode + HS TRDT
@@ -466,6 +489,97 @@ impl Dwc2Host {
         Some(spd)
     }
 
+    /// Builds `HCCHARn` (without `ChEna`) for one transfer.
+    fn hcchar(dev_addr: u8, ep: u8, ep_type: u32, mps: u16, low_speed: bool, dir_in: bool) -> u32 {
+        u32::from(mps.max(8))
+            | (u32::from(ep & 0xF) << 11)
+            | if dir_in { 1 << 15 } else { 0 }
+            | if low_speed { 1 << 17 } else { 0 }
+            | (ep_type << 18)
+            | (1 << 20) // MC/EC = 1 transaction per (micro)frame
+            | (u32::from(dev_addr) << 22)
+    }
+
+    /// Programs channel 0, enables it and waits (wall-clock `timeout_ms`) until the core halts
+    /// it. Returns `HCINT0` at halt, or `0` on timeout (channel force-halted).
+    ///
+    /// Buffer-DMA semantics (as in Linux `dwc2`): for non-split control/bulk transfers the core
+    /// retries NAKs by itself and only halts on completion or error, so NAK is NOT terminal.
+    /// Periodic (interrupt) and split transactions halt after each attempt (`NAK`/`NYET`/`ACK`),
+    /// and `stop_on_nak` lets an interrupt poll return immediately when the device has no data.
+    fn run_ch0(
+        &self,
+        hcchar: u32,
+        hcsplt: u32,
+        hctsiz: u32,
+        timeout_ms: u64,
+        stop_on_nak: bool,
+    ) -> u32 {
+        if (self.read(HCCHAR0) & HCCHAR_CHENA) != 0 {
+            self.halt_ch0();
+        }
+        self.write(HCINT0, 0xFFFF_FFFF);
+        self.write(HCINTMSK0, 0x7FF);
+        self.write(HCSPLT0, hcsplt);
+        self.write(HCTSIZ0, hctsiz);
+        self.write(HCDMA0, self.hcdma_addr());
+        let mut ch = hcchar;
+        if ((ch >> 18) & 0x3) == EPTYPE_INTR || ((ch >> 18) & 0x3) == 1 {
+            // Periodic: schedule for the NEXT (micro)frame parity (`HCCHAR.OddFrm`).
+            if (self.read(HFNUM) & 1) == 0 {
+                ch |= HCCHAR_ODDFRM;
+            }
+        }
+        self.write(HCCHAR0, ch | HCCHAR_CHENA);
+
+        let deadline = Self::now_ms().saturating_add(timeout_ms.max(1));
+        let mut spins = 0u32;
+        loop {
+            let hcint = self.read(HCINT0);
+            if (hcint & (HCINT_CHHLTD | HCINT_XFERCOMP)) != 0
+                || (stop_on_nak && (hcint & HCINT_NAK) != 0)
+            {
+                if (hcint & HCINT_CHHLTD) == 0 {
+                    // Completion/NAK flagged before the halt: make sure the channel is idle.
+                    for _ in 0..20_000 {
+                        if (self.read(HCCHAR0) & HCCHAR_CHENA) == 0 {
+                            break;
+                        }
+                        core::hint::spin_loop();
+                    }
+                    if (self.read(HCCHAR0) & HCCHAR_CHENA) != 0 {
+                        self.halt_ch0();
+                    }
+                }
+                self.last_hcint.set(hcint);
+                return hcint;
+            }
+            spins = spins.wrapping_add(1);
+            if spins.is_multiple_of(2048) && Self::now_ms() >= deadline {
+                self.halt_ch0();
+                self.last_hcint.set(0);
+                return 0;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    fn dma_out_prepare(&self, data: &[u8]) -> u32 {
+        let len = data.len().min(512);
+        if len > 0 {
+            // SAFETY: `self.dma_va` is a 4 KiB Non-Cacheable DMA page and `len <= 512`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(data.as_ptr(), self.dma_va as *mut u8, len);
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: Ensure `NormalNc` stores reach memory before DWC2 DMA starts.
+        unsafe {
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        }
+        len as u32
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn xfer_out(
         &self,
@@ -479,133 +593,34 @@ impl Dwc2Host {
         pid: u32,
         data: &[u8],
     ) -> Result<(), ()> {
-        let len = data.len().min(512);
-        if len > 0 {
-            // SAFETY: `self.dma_va` is a 4 KiB Non-Cacheable DMA page and `len <= 512`.
-            unsafe {
-                core::ptr::copy_nonoverlapping(data.as_ptr(), self.dma_va as *mut u8, len);
-            }
-        }
-        #[cfg(target_arch = "aarch64")]
-        // SAFETY: Ensure `NormalNc` stores reach memory before DWC2 DMA starts.
-        unsafe {
-            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
-        }
-
-        let len32 = len as u32;
+        let len32 = self.dma_out_prepare(data);
         let pktcnt = if len32 == 0 {
             1
         } else {
             len32.div_ceil(u32::from(mps.max(8)))
         };
-        let ls_bit = if low_speed { 1 << 17 } else { 0 };
-        let hcchar = u32::from(mps.max(8))
-            | (u32::from(ep & 0xF) << 11)
-            | ls_bit
-            | (ep_type << 18)
-            | (1 << 20)
-            | (u32::from(dev_addr) << 22)
-            | (1 << 31);
+        let hcchar = Self::hcchar(dev_addr, ep, ep_type, mps, low_speed, false);
+        let tsiz = (pid << 29) | (pktcnt << 19) | len32;
 
         if hub_addr == 0 {
-            self.write(HCINT0, 0xFFFF_FFFF);
-            self.write(HCINTMSK0, 0x7FF);
-            self.write(HCSPLT0, 0);
-            self.write(HCTSIZ0, (pid << 29) | (pktcnt << 19) | len32);
-            self.write(HCDMA0, self.hcdma_addr());
-            self.write(HCCHAR0, hcchar);
-
-            for _ in 0..200_000 {
-                let hcint = self.read(HCINT0);
-                if (hcint & HCINT_XFERCOMP) != 0 {
+            for _ in 0..XACT_RETRIES {
+                let h = self.run_ch0(hcchar, 0, tsiz, CTRL_TIMEOUT_MS, false);
+                if (h & HCINT_XFERCOMP) != 0 {
                     return Ok(());
                 }
-                if (hcint & (HCINT_STALL | HCINT_XACTERR | HCINT_BBLERR | HCINT_NAK | HCINT_CHHLTD))
-                    != 0
-                {
-                    self.halt_ch0();
+                if (h & (HCINT_STALL | HCINT_BBLERR)) != 0 {
                     return Err(());
                 }
-                core::hint::spin_loop();
+                // XactErr / timeout / unexpected NAK halt: retry the same transaction.
+                self.delay_ms(1);
             }
-            self.halt_ch0();
             return Err(());
         }
 
-        // Split Transaction (`SSPLIT` -> `CSPLIT`) for Full/Low-Speed child behind High-Speed Hub.
-        let base_splt =
-            HCSPLT_SPLTENA | (3 << 14) | (u32::from(hub_addr) << 7) | u32::from(hub_port);
-        let mut ssplit_ok = false;
-        for _ in 0..8 {
-            self.write(HCINT0, 0xFFFF_FFFF);
-            self.write(HCINTMSK0, 0x7FF);
-            self.write(HCSPLT0, base_splt);
-            self.write(HCTSIZ0, (pid << 29) | (pktcnt << 19) | len32);
-            self.write(HCDMA0, self.hcdma_addr());
-            self.write(HCCHAR0, hcchar);
-            for _ in 0..100_000 {
-                let hcint = self.read(HCINT0);
-                if (hcint & HCINT_XFERCOMP) != 0 {
-                    return Ok(());
-                }
-                if (hcint & HCINT_ACK) != 0 {
-                    ssplit_ok = true;
-                    break;
-                }
-                if (hcint & (HCINT_NYET | HCINT_NAK)) != 0 {
-                    self.halt_ch0();
-                    break;
-                }
-                if (hcint & (HCINT_STALL | HCINT_XACTERR | HCINT_BBLERR)) != 0 {
-                    self.halt_ch0();
-                    return Err(());
-                }
-                if (hcint & HCINT_CHHLTD) != 0 {
-                    ssplit_ok = true;
-                    break;
-                }
-                core::hint::spin_loop();
-            }
-            if ssplit_ok {
-                break;
-            }
-            self.spin_delay(20_000);
-        }
-        if !ssplit_ok {
-            self.halt_ch0();
-            return Err(());
-        }
-
-        self.spin_delay(25_000);
-        for _ in 0..48 {
-            self.write(HCINT0, 0xFFFF_FFFF);
-            self.write(HCINTMSK0, 0x7FF);
-            self.write(HCSPLT0, base_splt | HCSPLT_COMPSPLT);
-            self.write(HCTSIZ0, (pid << 29) | (pktcnt << 19) | len32);
-            self.write(HCDMA0, self.hcdma_addr());
-            self.write(HCCHAR0, hcchar);
-            for _ in 0..100_000 {
-                let hcint = self.read(HCINT0);
-                if (hcint & HCINT_XFERCOMP) != 0 {
-                    return Ok(());
-                }
-                if (hcint & HCINT_NYET) != 0 {
-                    self.halt_ch0();
-                    break;
-                }
-                if (hcint & (HCINT_STALL | HCINT_XACTERR | HCINT_BBLERR | HCINT_NAK)) != 0 {
-                    self.halt_ch0();
-                    return Err(());
-                }
-                if (hcint & HCINT_CHHLTD) != 0 {
-                    return Ok(());
-                }
-                core::hint::spin_loop();
-            }
-            self.spin_delay(20_000);
-        }
-        self.halt_ch0();
-        Err(())
+        let splt = Self::split_base(hub_addr, hub_port);
+        self.split_xfer(hcchar, splt, tsiz, false)
+            .map(|_| ())
+            .map_err(|_| ())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -627,132 +642,114 @@ impl Dwc2Host {
         } else {
             want.div_ceil(usize::from(mps.max(8))) as u32
         };
-        let ls_bit = if low_speed { 1 << 17 } else { 0 };
-        let hcchar = u32::from(mps.max(8))
-            | (u32::from(ep & 0xF) << 11)
-            | (1 << 15) // EPDIR = IN
-            | ls_bit
-            | (ep_type << 18)
-            | (1 << 20)
-            | (u32::from(dev_addr) << 22)
-            | (1 << 31);
+        let hcchar = Self::hcchar(dev_addr, ep, ep_type, mps, low_speed, true);
+        let tsiz = (pid << 29) | (pktcnt << 19) | (want as u32);
+        let periodic = ep_type == EPTYPE_INTR;
 
         if hub_addr == 0 {
-            self.write(HCINT0, 0xFFFF_FFFF);
-            self.write(HCINTMSK0, 0x7FF);
-            self.write(HCSPLT0, 0);
-            self.write(HCTSIZ0, (pid << 29) | (pktcnt << 19) | (want as u32));
-            self.write(HCDMA0, self.hcdma_addr());
-            self.write(HCCHAR0, hcchar);
-
-            for _ in 0..120_000 {
-                let hcint = self.read(HCINT0);
-                if (hcint & HCINT_XFERCOMP) != 0 {
+            let timeout = if periodic {
+                INTR_TIMEOUT_MS
+            } else {
+                CTRL_TIMEOUT_MS
+            };
+            let mut last = 0u32;
+            for _ in 0..XACT_RETRIES {
+                let h = self.run_ch0(hcchar, 0, tsiz, timeout, periodic);
+                last = h;
+                if (h & HCINT_XFERCOMP) != 0 {
                     return Ok(self.copy_dma_in(want, dst));
                 }
-                if (hcint & (HCINT_STALL | HCINT_XACTERR | HCINT_BBLERR | HCINT_DATATGLERR)) != 0 {
-                    self.halt_ch0();
-                    return Err(hcint);
-                }
-                if (hcint & HCINT_NAK) != 0 {
-                    self.halt_ch0();
+                if (h & HCINT_NAK) != 0 && periodic {
                     return Err(HCINT_NAK);
                 }
-                if (hcint & HCINT_CHHLTD) != 0 {
-                    let received = self.copy_dma_in(want, dst);
-                    if received > 0 {
-                        return Ok(received);
-                    }
-                    return Err(hcint);
+                if (h & (HCINT_STALL | HCINT_BBLERR | HCINT_DATATGLERR)) != 0 {
+                    return Err(h);
                 }
-                core::hint::spin_loop();
+                if periodic && h == 0 {
+                    return Err(0);
+                }
+                self.delay_ms(1);
             }
-            self.halt_ch0();
-            return Err(0);
+            return Err(last);
         }
 
-        // Split Transaction (`SSPLIT` -> `CSPLIT`) for Full/Low-Speed child behind High-Speed Hub.
-        let base_splt =
-            HCSPLT_SPLTENA | (3 << 14) | (u32::from(hub_addr) << 7) | u32::from(hub_port);
-        let mut ssplit_ok = false;
-        for _ in 0..8 {
-            self.write(HCINT0, 0xFFFF_FFFF);
-            self.write(HCINTMSK0, 0x7FF);
-            self.write(HCSPLT0, base_splt);
-            self.write(HCTSIZ0, (pid << 29) | (pktcnt << 19) | (want as u32));
-            self.write(HCDMA0, self.hcdma_addr());
-            self.write(HCCHAR0, hcchar);
-            for _ in 0..80_000 {
-                let hcint = self.read(HCINT0);
-                if (hcint & HCINT_XFERCOMP) != 0 {
-                    return Ok(self.copy_dma_in(want, dst));
-                }
-                if (hcint & HCINT_ACK) != 0 {
-                    ssplit_ok = true;
-                    break;
-                }
-                if (hcint & (HCINT_NYET | HCINT_NAK)) != 0 {
-                    self.halt_ch0();
-                    break;
-                }
-                if (hcint & (HCINT_STALL | HCINT_XACTERR | HCINT_BBLERR | HCINT_DATATGLERR)) != 0 {
-                    self.halt_ch0();
-                    return Err(hcint);
-                }
-                if (hcint & HCINT_CHHLTD) != 0 {
-                    ssplit_ok = true;
-                    break;
-                }
-                core::hint::spin_loop();
-            }
-            if ssplit_ok {
-                break;
-            }
-            self.spin_delay(20_000);
+        let splt = Self::split_base(hub_addr, hub_port);
+        match self.split_xfer(hcchar, splt, tsiz, periodic) {
+            Ok(()) => Ok(self.copy_dma_in(want, dst)),
+            Err(h) => Err(h),
         }
-        if !ssplit_ok {
-            self.halt_ch0();
-            return Err(0);
-        }
+    }
 
-        self.spin_delay(25_000);
-        for _ in 0..48 {
-            self.write(HCINT0, 0xFFFF_FFFF);
-            self.write(HCINTMSK0, 0x7FF);
-            self.write(HCSPLT0, base_splt | HCSPLT_COMPSPLT);
-            self.write(HCTSIZ0, (pid << 29) | (pktcnt << 19) | (want as u32));
-            self.write(HCDMA0, self.hcdma_addr());
-            self.write(HCCHAR0, hcchar);
-            for _ in 0..80_000 {
-                let hcint = self.read(HCINT0);
-                if (hcint & HCINT_XFERCOMP) != 0 {
-                    return Ok(self.copy_dma_in(want, dst));
-                }
-                if (hcint & HCINT_NYET) != 0 {
-                    self.halt_ch0();
-                    break;
-                }
-                if (hcint & HCINT_NAK) != 0 {
-                    self.halt_ch0();
-                    return Err(HCINT_NAK);
-                }
-                if (hcint & (HCINT_STALL | HCINT_XACTERR | HCINT_BBLERR | HCINT_DATATGLERR)) != 0 {
-                    self.halt_ch0();
-                    return Err(hcint);
-                }
-                if (hcint & HCINT_CHHLTD) != 0 {
-                    let received = self.copy_dma_in(want, dst);
-                    if received > 0 || want == 0 {
-                        return Ok(received);
-                    }
-                    return Err(hcint);
-                }
-                core::hint::spin_loop();
+    /// `HCSPLTn` for a Full/Low-Speed device behind High-Speed hub `hub_addr` port `hub_port`.
+    fn split_base(hub_addr: u8, hub_port: u8) -> u32 {
+        HCSPLT_SPLTENA | (3 << 14) | (u32::from(hub_addr) << 7) | u32::from(hub_port)
+    }
+
+    /// Runs one Start-Split / Complete-Split transaction pair (USB 2.0 TT), as Linux `dwc2`:
+    /// SSPLIT until the hub ACKs, then CSPLIT while it answers NYET. `NAK` on CSPLIT means the
+    /// device NAKed: an interrupt poll returns "no data", a control stage restarts the SSPLIT.
+    fn split_xfer(&self, hcchar: u32, splt: u32, tsiz: u32, periodic: bool) -> Result<(), u32> {
+        let mut errors = 0u32;
+        let mut naks = 0u32;
+        'start: for _ in 0..64 {
+            let h = self.run_ch0(hcchar, splt, tsiz, SPLIT_TIMEOUT_MS, false);
+            if (h & HCINT_XFERCOMP) != 0 {
+                return Ok(());
             }
-            self.spin_delay(20_000);
+            if (h & HCINT_ACK) == 0 {
+                if (h & HCINT_STALL) != 0 {
+                    return Err(h);
+                }
+                if (h & HCINT_NAK) != 0 {
+                    // Hub TT buffer busy: retry shortly.
+                    naks += 1;
+                    if periodic && naks > 3 {
+                        return Err(HCINT_NAK);
+                    }
+                    continue 'start;
+                }
+                errors += 1;
+                if errors >= XACT_RETRIES {
+                    return Err(h);
+                }
+                continue 'start;
+            }
+            for _ in 0..256 {
+                let h = self.run_ch0(
+                    hcchar,
+                    splt | HCSPLT_COMPSPLT,
+                    tsiz,
+                    SPLIT_TIMEOUT_MS,
+                    false,
+                );
+                if (h & HCINT_XFERCOMP) != 0 {
+                    return Ok(());
+                }
+                if (h & HCINT_NYET) != 0 {
+                    continue; // transaction still in flight in the hub TT
+                }
+                if (h & HCINT_NAK) != 0 {
+                    if periodic {
+                        return Err(HCINT_NAK);
+                    }
+                    naks += 1;
+                    if naks > 2_000 {
+                        return Err(h);
+                    }
+                    continue 'start;
+                }
+                if (h & (HCINT_STALL | HCINT_BBLERR | HCINT_DATATGLERR)) != 0 {
+                    return Err(h);
+                }
+                errors += 1;
+                if errors >= XACT_RETRIES {
+                    return Err(h);
+                }
+                continue 'start;
+            }
+            return Err(HCINT_NYET);
         }
-        self.halt_ch0();
-        Err(0)
+        Err(self.last_hcint.get())
     }
 
     fn copy_dma_in(&self, want: usize, dst: &mut [u8]) -> usize {
@@ -944,8 +941,14 @@ impl Dwc2Host {
     }
 
     fn log_fail(&mut self, what: &str) {
+        let h = self.last_hcint.get();
         let mut l = Line::new(what);
-        l.s(" FAIL hcint=0x").hex(self.last_hcint.get(), 3);
+        l.s(" FAIL ");
+        if h == 0 {
+            l.s("timeout");
+        } else {
+            l.s("hcint=0x").hex(h, 3).s(" ").s(hcint_name(h));
+        }
         self.diag.push(&l);
     }
 
