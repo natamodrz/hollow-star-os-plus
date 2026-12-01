@@ -229,7 +229,10 @@ fn delta_main() -> usize {
                     reply_pkt_fn(msg.reply_port, &reply_pkt);
                 }
                 MSG_DESKTOP_PRESENT => {
-                    comp.composite_and_present(&mut fb_canvas, child_shm);
+                    match unpack_msg::<DesktopPacket>(&msg).and_then(|p| p.damage()) {
+                        Some(r) => comp.present_damage(&mut fb_canvas, child_shm, r),
+                        None => comp.composite_and_present(&mut fb_canvas, child_shm),
+                    }
                     if !comp.boot_banner_sent {
                         comp.boot_banner_sent = true;
                         libdelta::print_via(
@@ -456,6 +459,21 @@ impl UsbDiag {
     }
 }
 
+/// Bounding box of two rectangles `(x, y, w, h)`.
+fn rect_union(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let x0 = a.0.min(b.0);
+    let y0 = a.1.min(b.1);
+    let x1 = (a.0 + a.2).max(b.0 + b.2);
+    let y1 = (a.1 + a.3).max(b.1 + b.3);
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// `true` when one bounding box of `a` and `b` is cheaper than two separate flushes.
+fn rects_near(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
+    let u = rect_union(a, b);
+    u.2 * u.3 <= 2 * (a.2 * a.3 + b.2 * b.3)
+}
+
 /// Queries one `MSG_KBD_DIAG` line from `svc.kbd`.
 fn query_usb_diag(kbd: usize, line: u8) -> Option<KbdDiagPacket> {
     let mut req_pkt = KbdDiagPacket::empty();
@@ -664,6 +682,24 @@ impl CompositorState {
     }
 
     fn flush_fb(&self, brightness: u8) {
+        self.flush_fb_rect(brightness, None);
+    }
+
+    /// Presents the framebuffer canvas; `Some((x, y, w, h))` limits the copy to that rectangle.
+    fn flush_fb_rect(&self, brightness: u8, rect: Option<(i32, i32, i32, i32)>) {
+        let dirty = match rect {
+            Some((x, y, w, h)) => {
+                let x0 = x.clamp(0, self.fb_w as i32);
+                let y0 = y.clamp(0, self.fb_h as i32);
+                let x1 = (x + w).clamp(0, self.fb_w as i32);
+                let y1 = (y + h).clamp(0, self.fb_h as i32);
+                if x1 <= x0 || y1 <= y0 {
+                    return;
+                }
+                [x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16]
+            }
+            None => [0; 4],
+        };
         let pkt = FbPacket {
             shm_id: self.fb_shm_id,
             width: self.fb_w as u32,
@@ -676,6 +712,7 @@ impl CompositorState {
             hw_active: 0,
             _pad: [0; 2],
             status: 0,
+            dirty,
         };
         let req = pack_msg(MSG_FB_PRESENT, &pkt);
         let mut reply = IpcMessage::new(0);
@@ -809,6 +846,46 @@ impl CompositorState {
             sleep_ms(120);
             libdelta::shutdown();
         }
+    }
+
+    /// Partial present of app damage `(x, y, w, h)`: copies only that rectangle from the app
+    /// frame and flushes it. Falls back to a full composite when the Topbar or an overlay
+    /// (menu, help, About, USB log) could overlap it.
+    fn present_damage(
+        &mut self,
+        fb_canvas: &mut Canvas,
+        child_shm: Option<(u64, usize)>,
+        (x, y, w, h): (u32, u32, u32, u32),
+    ) {
+        let Some((_, app_va)) = child_shm else {
+            return;
+        };
+        let x0 = (x as usize).min(self.fb_w);
+        let y0 = (y as usize).min(self.fb_h);
+        let x1 = (x as usize).saturating_add(w as usize).min(self.fb_w);
+        let y1 = (y as usize).saturating_add(h as usize).min(self.fb_h);
+        let overlay = self.menu_open || self.about_open || self.help_open || self.usb_diag.show;
+        if overlay || y0 < BAR_H || x0 >= x1 || y0 >= y1 {
+            self.composite_and_present(fb_canvas, child_shm);
+            return;
+        }
+        fb_canvas.set_origin(0, 0);
+        self.cursor.erase(fb_canvas);
+        let fw = self.fb_w;
+        // SAFETY: `app_va` was mapped and verified to hold at least `fb_w * fb_h * 4` bytes.
+        let src = unsafe { core::slice::from_raw_parts(app_va as *const u32, fw * self.fb_h) };
+        let dst = fb_canvas.pixels_mut();
+        for row in y0..y1 {
+            dst[row * fw + x0..row * fw + x1].copy_from_slice(&src[row * fw + x0..row * fw + x1]);
+        }
+        if self.pointer_seen {
+            // Pixels outside the damage are restored and repainted identically.
+            self.cursor.draw(fb_canvas, self.pointer.x, self.pointer.y);
+        }
+        self.flush_fb_rect(
+            self.cfg.brightness,
+            Some((x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32)),
+        );
     }
 
     fn composite_and_present(&mut self, fb_canvas: &mut Canvas, child_shm: Option<(u64, usize)>) {
@@ -1395,8 +1472,23 @@ impl CompositorState {
         if !self.pointer_seen || upd.moved {
             self.pointer_seen = true;
             fb_canvas.set_origin(0, 0);
+            let old = self.cursor.bounds();
             self.cursor.draw(fb_canvas, self.pointer.x, self.pointer.y);
-            self.flush_fb(self.cfg.brightness);
+            // Flush only the old + new cursor rectangles (not the whole frame).
+            let brightness = self.cfg.brightness;
+            match (old, self.cursor.bounds()) {
+                (Some(a), Some(b)) if rects_near(a, b) => {
+                    self.flush_fb_rect(brightness, Some(rect_union(a, b)));
+                }
+                (a, b) => {
+                    if a.is_some() {
+                        self.flush_fb_rect(brightness, a);
+                    }
+                    if b.is_some() {
+                        self.flush_fb_rect(brightness, b);
+                    }
+                }
+            }
         }
 
         let (x, y) = (self.pointer.x, self.pointer.y);
@@ -1656,6 +1748,7 @@ fn set_fb_mode(fb_port: usize, width: u32, height: u32) -> i32 {
         hw_active: 0,
         _pad: [0; 2],
         status: 0,
+        dirty: [0; 4],
     };
     let req = pack_msg(MSG_FB_SET_MODE, &req_pkt);
     let mut reply = IpcMessage::new(0);

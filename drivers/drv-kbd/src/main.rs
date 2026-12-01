@@ -171,6 +171,8 @@ struct HidEndpoint {
     prev: [u8; 8],
     /// Raw reports still to mirror into the diagnostic log.
     log_reports: u8,
+    /// Upstream `(hub address, port)` of the device (`(0, 0)` = root port).
+    parent: (u8, u8),
 }
 
 impl HidEndpoint {
@@ -190,6 +192,27 @@ impl HidEndpoint {
 }
 
 const MAX_HID_EPS: usize = 8;
+const MAX_HUBS: usize = 4;
+/// Hub port status poll period for hot-plug (no DWC2 core reset needed).
+const HOTPLUG_POLL_MS: u64 = 1_000;
+/// Enumeration attempts per connected port before it is left alone until it is re-plugged.
+const PORT_MAX_TRIES: u8 = 3;
+
+/// A configured hub whose downstream ports are polled for hot-plug.
+#[derive(Clone, Copy)]
+struct HubInfo {
+    addr: u8,
+    mps: u16,
+    is_hs: bool,
+    depth: u8,
+    nports: u8,
+    /// Upstream `(hub address, port)` (`(0, 0)` = root port).
+    parent: (u8, u8),
+    /// Bit `n` set: a device on port `n` was enumerated.
+    occupied: u8,
+    /// Failed enumeration attempts per port (index = port).
+    tries: [u8; 8],
+}
 
 const MAX_HID_IFACES: usize = 4;
 
@@ -213,6 +236,16 @@ impl HidIface {
         mps: 8,
         report_len: 0,
     };
+}
+
+/// Outcome of enumerating one hub port.
+enum PortOutcome {
+    /// Nothing connected.
+    Empty,
+    /// Device enumerated and at least one HID interface bound.
+    Bound,
+    /// Error, or a device without bindable HID interfaces.
+    Other,
 }
 
 /// Outcome of one enumeration pass with a given DMA bus alias.
@@ -372,6 +405,9 @@ struct Dwc2Host {
     last_result: Option<(bool, bool)>,
     next_addr: u8,
     eps: [Option<HidEndpoint>; MAX_HID_EPS],
+    hubs: [Option<HubInfo>; MAX_HUBS],
+    /// Upstream `(hub, port)` of the device being configured (tags new endpoints).
+    cur_parent: (u8, u8),
     queue: KeyQueue,
     /// Pointer motion accumulated from reports read by any poll, delivered on `MSG_KBD_POINTER`.
     ptr_acc: PointerPacket,
@@ -397,6 +433,8 @@ impl Dwc2Host {
             last_result: None,
             next_addr: 2,
             eps: [None; MAX_HID_EPS],
+            hubs: [None; MAX_HUBS],
+            cur_parent: (0, 0),
             queue: KeyQueue::new(),
             ptr_acc: PointerPacket::default(),
             repeat_key: 0,
@@ -954,6 +992,8 @@ impl Dwc2Host {
         for offset in aliases {
             self.dma_bus_offset = offset;
             self.eps = [None; MAX_HID_EPS];
+            self.hubs = [None; MAX_HUBS];
+            self.cur_parent = (0, 0);
             self.next_addr = 2;
             let mut l = Line::new("probe #");
             l.dec(self.probe_runs).s(" DMA alias 0x").hex(offset, 8);
@@ -1076,6 +1116,89 @@ impl Dwc2Host {
         self.has_keyboard() && self.has_mouse()
     }
 
+    /// Hot-plug without a DWC2 core reset (like the Linux hub driver, but polled): reads the
+    /// status of every downstream port of each known hub, enumerates newly connected devices
+    /// (e.g. a keyboard whose controller signals connect later than the boot-time scan) and
+    /// drops the bindings of unplugged ones. Returns `true` if anything changed.
+    fn hotplug_tick(&mut self) -> bool {
+        let mut changed = false;
+        for hi in 0..MAX_HUBS {
+            let Some(hub) = self.hubs[hi] else {
+                continue;
+            };
+            for port in 1..=hub.nports.min(7) {
+                let mut st = [0u8; 4];
+                if self
+                    .control_transfer(
+                        hub.addr,
+                        hub.mps,
+                        false,
+                        0,
+                        0,
+                        [0xA3, 0x00, 0x00, 0x00, port, 0x00, 4, 0x00],
+                        Some(&mut st),
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+                let Some(cur) = self.hubs[hi] else {
+                    break;
+                };
+                let pi = usize::from(port);
+                let connected = st[0] & 0x01 != 0;
+                let occupied = cur.occupied & (1 << pi) != 0;
+                if connected && !occupied && cur.tries[pi] < PORT_MAX_TRIES {
+                    let mut l = Line::new("hot-plug: hub@");
+                    l.dec(u32::from(hub.addr)).s(" p").dec(u32::from(port));
+                    self.diag.push(&l);
+                    self.enumerate_hub_port(hi, port);
+                    changed = true;
+                } else if !connected && (occupied || cur.tries[pi] != 0) {
+                    if occupied {
+                        let mut l = Line::new("unplug: hub@");
+                        l.dec(u32::from(hub.addr)).s(" p").dec(u32::from(port));
+                        self.diag.push(&l);
+                        self.detach(hub.addr, port);
+                        changed = true;
+                    }
+                    if let Some(h) = self.hubs[hi].as_mut() {
+                        h.occupied &= !(1 << pi);
+                        h.tries[pi] = 0;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.log_summary();
+        }
+        changed
+    }
+
+    /// Drops endpoints (and child hubs with their endpoints) behind `(hub_addr, port)`.
+    fn detach(&mut self, hub_addr: u8, port: u8) {
+        let parent = (hub_addr, port);
+        for hi in 0..MAX_HUBS {
+            if let Some(h) = self.hubs[hi]
+                && h.parent == parent
+            {
+                for p in 1..=h.nports.min(7) {
+                    self.detach(h.addr, p);
+                }
+                self.hubs[hi] = None;
+            }
+        }
+        for ep in self.eps.iter_mut() {
+            if ep.is_some_and(|e| e.parent == parent) {
+                *ep = None;
+            }
+        }
+    }
+
+    fn has_hubs(&self) -> bool {
+        self.hubs.iter().any(Option::is_some)
+    }
+
     fn try_probe_with_current_dma(&mut self) -> Probe {
         self.reset_core();
         let Some(root_spd) = self.reset_root_port() else {
@@ -1158,7 +1281,7 @@ impl Dwc2Host {
     }
 
     fn probe_hub_ports(&mut self, hub_addr: u8, hub_mps: u16, hub_is_hs: bool, depth: u8) -> bool {
-        let mut bound_any = false;
+        let parent = self.cur_parent;
         // SET_CONFIGURATION(1) on Hub
         if self
             .control_transfer(
@@ -1216,182 +1339,228 @@ impl Dwc2Host {
         }
         self.delay_ms(120);
 
+        let Some(hi) = self.hubs.iter().position(Option::is_none) else {
+            self.diag.push(&Line::new("hub: table full"));
+            return false;
+        };
+        self.hubs[hi] = Some(HubInfo {
+            addr: hub_addr,
+            mps: hub_mps,
+            is_hs: hub_is_hs,
+            depth,
+            nports: nbr_ports,
+            parent,
+            occupied: 0,
+            tries: [0; 8],
+        });
+
+        let mut bound_any = false;
+        let mut empty = Line::new(" empty:");
+        let mut any_empty = false;
         for port in 1..=nbr_ports {
             // Scan every port: a mouse receiver may expose its own (macro) keyboard interface,
             // so "keyboard + mouse bound" must not hide a real keyboard on a later port.
-            if self.eps.iter().all(Option::is_some) {
-                break;
+            match self.enumerate_hub_port(hi, port) {
+                PortOutcome::Empty => {
+                    empty.s(" p").dec(u32::from(port));
+                    any_empty = true;
+                }
+                PortOutcome::Bound => bound_any = true,
+                PortOutcome::Other => {}
             }
-            let mut pstat = [0u8; 4];
-            if self
-                .control_transfer(
-                    hub_addr,
-                    hub_mps,
-                    false,
-                    0,
-                    0,
-                    [0xA3, 0x00, 0x00, 0x00, port, 0x00, 4, 0x00],
-                    Some(&mut pstat),
-                )
-                .is_err()
-            {
-                let mut l = Line::new(" p");
-                l.dec(u32::from(port)).s(": GET_STATUS");
-                self.log_fail(core::str::from_utf8(&l.buf[..l.len]).unwrap_or(" p?"));
-                continue;
-            }
-            if (pstat[0] & 0x01) == 0 {
-                continue; // Not connected
-            }
-            // Clear C_PORT_CONNECTION (16) and assert SET_FEATURE(PORT_RESET = 4)
-            let _ = self.control_transfer(
+        }
+        if any_empty {
+            empty.s(" (hot-plug polled)");
+            self.diag.push(&empty);
+        }
+        bound_any
+    }
+
+    /// Resets and enumerates the device on `port` of hub `self.hubs[hi]` (if connected).
+    fn enumerate_hub_port(&mut self, hi: usize, port: u8) -> PortOutcome {
+        let Some(hub) = self.hubs[hi] else {
+            return PortOutcome::Other;
+        };
+        let (hub_addr, hub_mps, hub_is_hs, depth) = (hub.addr, hub.mps, hub.is_hs, hub.depth);
+        let pi = usize::from(port).min(7);
+        let mut pstat = [0u8; 4];
+        if self
+            .control_transfer(
                 hub_addr,
                 hub_mps,
                 false,
                 0,
                 0,
-                [0x23, 0x01, 16, 0x00, port, 0x00, 0x00, 0x00],
-                None,
-            );
-            let _ = self.control_transfer(
-                hub_addr,
-                hub_mps,
-                false,
-                0,
-                0,
-                [0x23, 0x03, 4, 0x00, port, 0x00, 0x00, 0x00],
-                None,
-            );
-            self.delay_ms(60);
-            // CLEAR_FEATURE(C_PORT_RESET = 20) per USB 2.0 hub spec
-            let _ = self.control_transfer(
-                hub_addr,
-                hub_mps,
-                false,
-                0,
-                0,
-                [0x23, 0x01, 20, 0x00, port, 0x00, 0x00, 0x00],
-                None,
-            );
-            self.delay_ms(15);
+                [0xA3, 0x00, 0x00, 0x00, port, 0x00, 4, 0x00],
+                Some(&mut pstat),
+            )
+            .is_err()
+        {
+            let mut l = Line::new(" p");
+            l.dec(u32::from(port)).s(": GET_STATUS");
+            self.log_fail(core::str::from_utf8(&l.buf[..l.len]).unwrap_or(" p?"));
+            return PortOutcome::Other;
+        }
+        if (pstat[0] & 0x01) == 0 {
+            return PortOutcome::Empty;
+        }
+        // Counts as an attempt until the device gets an address (then the port is occupied).
+        if let Some(h) = self.hubs[hi].as_mut() {
+            h.tries[pi] = h.tries[pi].saturating_add(1);
+        }
+        // Clear C_PORT_CONNECTION (16) and assert SET_FEATURE(PORT_RESET = 4)
+        let _ = self.control_transfer(
+            hub_addr,
+            hub_mps,
+            false,
+            0,
+            0,
+            [0x23, 0x01, 16, 0x00, port, 0x00, 0x00, 0x00],
+            None,
+        );
+        let _ = self.control_transfer(
+            hub_addr,
+            hub_mps,
+            false,
+            0,
+            0,
+            [0x23, 0x03, 4, 0x00, port, 0x00, 0x00, 0x00],
+            None,
+        );
+        self.delay_ms(60);
+        // CLEAR_FEATURE(C_PORT_RESET = 20) per USB 2.0 hub spec
+        let _ = self.control_transfer(
+            hub_addr,
+            hub_mps,
+            false,
+            0,
+            0,
+            [0x23, 0x01, 20, 0x00, port, 0x00, 0x00, 0x00],
+            None,
+        );
+        self.delay_ms(15);
 
-            if self
-                .control_transfer(
-                    hub_addr,
-                    hub_mps,
-                    false,
-                    0,
-                    0,
-                    [0xA3, 0x00, 0x00, 0x00, port, 0x00, 4, 0x00],
-                    Some(&mut pstat),
-                )
-                .is_err()
-                || (pstat[0] & 0x03) != 0x03
-            {
-                let mut l = Line::new(" p");
-                l.dec(u32::from(port))
-                    .s(": not enabled after reset st=0x")
-                    .hex(u32::from(u16::from_le_bytes([pstat[0], pstat[1]])), 4);
-                self.diag.push(&l);
-                continue; // Port not connected & enabled
+        if self
+            .control_transfer(
+                hub_addr,
+                hub_mps,
+                false,
+                0,
+                0,
+                [0xA3, 0x00, 0x00, 0x00, port, 0x00, 4, 0x00],
+                Some(&mut pstat),
+            )
+            .is_err()
+            || (pstat[0] & 0x03) != 0x03
+        {
+            let mut l = Line::new(" p");
+            l.dec(u32::from(port))
+                .s(": not enabled after reset st=0x")
+                .hex(u32::from(u16::from_le_bytes([pstat[0], pstat[1]])), 4);
+            self.diag.push(&l);
+            return PortOutcome::Other; // Port not connected & enabled
+        }
+
+        let is_ls = (pstat[1] & 0x02) != 0;
+        let is_hs = (pstat[1] & 0x04) != 0;
+        // Only FS/LS children behind a High-Speed hub use DWC2 Split Transactions (`HCSPLT`).
+        let split_hub = if hub_is_hs && !is_hs { hub_addr } else { 0 };
+
+        let mut tag = Line::new(" p");
+        tag.dec(u32::from(port))
+            .s(" ")
+            .s(if is_hs {
+                "HS"
+            } else if is_ls {
+                "LS"
+            } else {
+                "FS"
+            })
+            .s(if split_hub != 0 { "/split" } else { "" });
+
+        let mut ddesc = [0u8; 8];
+        if self
+            .control_transfer(
+                0,
+                8,
+                is_ls,
+                split_hub,
+                port,
+                [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 8, 0x00],
+                Some(&mut ddesc),
+            )
+            .is_ok()
+        {
+            let child_addr = self.next_addr;
+            if child_addr > 127 {
+                return PortOutcome::Other;
             }
-
-            let is_ls = (pstat[1] & 0x02) != 0;
-            let is_hs = (pstat[1] & 0x04) != 0;
-            // Only FS/LS children behind a High-Speed hub use DWC2 Split Transactions (`HCSPLT`).
-            let split_hub = if hub_is_hs && !is_hs { hub_addr } else { 0 };
-
-            let mut tag = Line::new(" p");
-            tag.dec(u32::from(port))
-                .s(" ")
-                .s(if is_hs {
-                    "HS"
-                } else if is_ls {
-                    "LS"
-                } else {
-                    "FS"
-                })
-                .s(if split_hub != 0 { "/split" } else { "" });
-
-            let mut ddesc = [0u8; 8];
+            self.next_addr = self.next_addr.saturating_add(1);
+            let child_mps = u16::from(ddesc[7]).max(8);
             if self
                 .control_transfer(
                     0,
-                    8,
+                    child_mps,
                     is_ls,
                     split_hub,
                     port,
-                    [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 8, 0x00],
-                    Some(&mut ddesc),
+                    [0x00, 0x05, child_addr, 0x00, 0x00, 0x00, 0x00, 0x00],
+                    None,
                 )
                 .is_ok()
             {
-                let child_addr = self.next_addr;
-                if child_addr > 127 {
-                    break;
+                self.delay_ms(5);
+                if let Some(h) = self.hubs[hi].as_mut() {
+                    h.occupied |= 1 << pi;
                 }
-                self.next_addr = self.next_addr.saturating_add(1);
-                let child_mps = u16::from(ddesc[7]).max(8);
-                if self
-                    .control_transfer(
-                        0,
-                        child_mps,
-                        is_ls,
-                        split_hub,
-                        port,
-                        [0x00, 0x05, child_addr, 0x00, 0x00, 0x00, 0x00, 0x00],
-                        None,
-                    )
-                    .is_ok()
+                self.cur_parent = (hub_addr, port);
+                let mut l = Line::new("");
+                l.s(core::str::from_utf8(&tag.buf[..tag.len]).unwrap_or(""));
+                l.s(" cls=").hex(u32::from(ddesc[4]), 2);
+                if let Some(full) =
+                    self.read_dev_desc(child_addr, child_mps, is_ls, split_hub, port)
                 {
-                    self.delay_ms(5);
-                    let mut l = Line::new("");
-                    l.s(core::str::from_utf8(&tag.buf[..tag.len]).unwrap_or(""));
-                    l.s(" cls=").hex(u32::from(ddesc[4]), 2);
-                    if let Some(full) =
-                        self.read_dev_desc(child_addr, child_mps, is_ls, split_hub, port)
-                    {
-                        l.s(" id=")
-                            .hex(u32::from(u16::from_le_bytes([full[8], full[9]])), 4)
-                            .s(":")
-                            .hex(u32::from(u16::from_le_bytes([full[10], full[11]])), 4);
-                    } else {
-                        let h = self.last_hcint.get();
-                        l.s(" desc18 ");
-                        if h == 0 {
-                            l.s("timeout");
-                        } else {
-                            l.s(hcint_name(h));
-                        }
-                    }
-                    l.s(" mps0=").dec(u32::from(child_mps));
-                    self.diag.push(&l);
-                    if ddesc[4] == 0x09 {
-                        if depth < 2
-                            && split_hub == 0
-                            && self.probe_hub_ports(child_addr, child_mps, is_hs, depth + 1)
-                        {
-                            bound_any = true;
-                        }
-                    } else if self
-                        .configure_hid_device(child_addr, child_mps, is_ls, split_hub, port)
-                    {
-                        bound_any = true;
-                    }
+                    l.s(" id=")
+                        .hex(u32::from(u16::from_le_bytes([full[8], full[9]])), 4)
+                        .s(":")
+                        .hex(u32::from(u16::from_le_bytes([full[10], full[11]])), 4);
                 } else {
-                    tag.s(": SET_ADDRESS");
-                    let t = tag.buf;
-                    let n = tag.len;
-                    self.log_fail(core::str::from_utf8(&t[..n]).unwrap_or(""));
+                    let h = self.last_hcint.get();
+                    l.s(" desc18 ");
+                    if h == 0 {
+                        l.s("timeout");
+                    } else {
+                        l.s(hcint_name(h));
+                    }
                 }
+                l.s(" mps0=").dec(u32::from(child_mps));
+                self.diag.push(&l);
+                let bound = if ddesc[4] == 0x09 {
+                    depth < 2
+                        && split_hub == 0
+                        && self.probe_hub_ports(child_addr, child_mps, is_hs, depth + 1)
+                } else {
+                    self.configure_hid_device(child_addr, child_mps, is_ls, split_hub, port)
+                };
+                self.cur_parent = (0, 0);
+                return if bound {
+                    PortOutcome::Bound
+                } else {
+                    PortOutcome::Other
+                };
             } else {
-                tag.s(": GET_DESCRIPTOR(8)");
+                tag.s(": SET_ADDRESS");
                 let t = tag.buf;
                 let n = tag.len;
                 self.log_fail(core::str::from_utf8(&t[..n]).unwrap_or(""));
             }
+        } else {
+            tag.s(": GET_DESCRIPTOR(8)");
+            let t = tag.buf;
+            let n = tag.len;
+            self.log_fail(core::str::from_utf8(&t[..n]).unwrap_or(""));
         }
-        bound_any
+        PortOutcome::Other
     }
 
     /// Parses the configuration descriptor of one USB device and binds its HID keyboard and/or
@@ -1596,6 +1765,7 @@ impl Dwc2Host {
                 decode,
                 prev: [0; 8],
                 log_reports: 2,
+                parent: self.cur_parent,
             };
             self.eps[slot] = Some(ep);
             bound = true;
@@ -2054,6 +2224,18 @@ impl Reprobe {
     }
 
     fn maybe_reprobe(&mut self, host: &mut Dwc2Host) {
+        if host.has_hubs() {
+            // Devices behind a hub (RPi 3B LAN9514): poll port status instead of resetting the
+            // core, so a late or re-plugged keyboard binds without dropping the mouse.
+            let now = Dwc2Host::now_ms();
+            if now.saturating_sub(self.last_ms) >= HOTPLUG_POLL_MS {
+                self.last_ms = now;
+                if host.hotplug_tick() && (host.has_keyboard() || host.has_mouse()) {
+                    libdelta::print("[el0/drv-kbd] USB hot-plug: bindings updated\n");
+                }
+            }
+            return;
+        }
         let none_bound = !host.has_keyboard() && !host.has_mouse();
         let partial = !none_bound && !host.all_bound();
         let interval = if none_bound {

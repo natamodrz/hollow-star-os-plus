@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.9-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.10-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -57,7 +57,7 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
   - ✅ Zdarzenia przeciągania: `KeyCode::PointerDrag = 24` i `PointerRelease = 25` (`InputEvent::Drag` / `Release`) wysyłane do aplikacji tylko między kliknięciem a puszczeniem tego samego przycisku.
   - ✅ Notatki: migający **kursor tekstowy**, edycja w miejscu kursora (strzałki, Backspace, Enter, wklejanie), **zaznaczanie myszą przeciąganiem** co do znaku (z autoprzewijaniem), przewijanie kółkiem, wskaźnik `Wiersz/Kol` — wspólny silnik `libdelta_ui::TextEdit` z testami hosta.
   - ✅ Suwaki w Ustawieniach można przeciągać (zapis do `os.cfg` po puszczeniu przycisku).
-  - ⏳ **Pozostało:** weryfikacja klawiatury i myszy na fizycznym RPi 3B (LAN9514 + split transactions); hover (zdarzenia ruchu bez wciśniętego przycisku); zaznaczanie klawiaturą `Shift+strzałki` oraz `Home`/`End`/`Delete` (wymaga przekazywania modyfikatorów z `drv-kbd`); podwójny klik = zaznacz słowo; zawijanie długich linii w Notatkach; prawdziwy hot-plug drugiego urządzenia przez endpoint statusu huba zamiast resetu rdzenia; ekran diagnostyczny HID na HDMI; częściowy `present` (dirty-rect) zamiast pełnej klatki przy ruchu kursora (docelowo DWM w TBA-2).
+  - ⏳ **Pozostało:** weryfikacja klawiatury i myszy na fizycznym RPi 3B (LAN9514 + split transactions); hover (zdarzenia ruchu bez wciśniętego przycisku); zaznaczanie klawiaturą `Shift+strzałki` oraz `Home`/`End`/`Delete` (wymaga przekazywania modyfikatorów z `drv-kbd`); podwójny klik = zaznacz słowo; zawijanie długich linii w Notatkach; ekran diagnostyczny HID na HDMI; pełny DWM z dirty-rect dla wszystkich aplikacji (TBA-2).
 - **Postęp `v0.7.4-rc.3` (`2026-12-01`, poprawka `PATCH`, zgłoszenie `bug-no4`):**
   - ✅ `drv-kbd`: deskryptor urządzenia głównego czytany najpierw w 8 bajtach (wcześniej żądanie 18 B w pakietach 8 B powodowało *babble* na hubie High-Speed LAN9514 i przerywało całą enumerację na RPi 3B), poprawny `HFIR` dla High-Speed (7500 / 3750 zamiast 60000), alias DMA `0xC000_0000` jako pierwszy, a `0` tylko przy błędzie DMA.
   - ✅ **Diagnostyka USB na ekranie:** `MSG_KBD_DIAG = 0x603` (`KbdDiagPacket`) — log enumeracji (prędkość portu, VID:PID na portach huba, interfejsy HID, błędy z `HCINT`) wyświetlany przez kompozytor, gdy nie wykryto klawiatury ani myszy; polecenie `usbdiag` w Terminalu.
@@ -74,7 +74,11 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
     - jeden endpoint może nieść klawiaturę i mysz (multipleksowanie po Report ID), do 8 związanych interfejsów naraz;
     - skanowanie portów huba nie kończy się po pierwszej parze klawiatura + mysz (interfejs „makr” odbiornika myszy nie ukrywa już przewodowej klawiatury na kolejnym porcie);
     - log: `-> ifN kbd id=… / mouse id=… x16@8` oraz pierwsze 2 surowe raporty z każdego interfejsu; nakładka diagnostyczna pojawia się także, gdy brakuje samej klawiatury (zamykana kliknięciem), i jest dostępna z menu `★` → *Diagnostyka USB*.
-  - ⏳ Potwierdzenie na RPi 3B (klawiatura Redragon + mysz 2,4 GHz `3151:3020`).
+  - ✅ `bug-no6` (`v0.7.9`): mysz działa na RPi 3B. Log pokazał, że przewodowa klawiatura Redragon w ogóle nie pojawia się na portach huba (zgłosiła połączenie później niż skan startowy 120 ms); kursor zacinał się przy mruganiu kursora tekstowego, system zawieszał się po czasie → `v0.7.10-rc.3`:
+    - **hot-plug USB bez resetu kontrolera:** co 1 s `GET_PORT_STATUS` wszystkich portów znanych hubów; nowe urządzenia są enumerowane (do 3 prób), odłączone tracą powiązania; log `empty: pN … (hot-plug polled)`, `hot-plug: hub@1 pN`, `unplug: …` (sprawdzone w QEMU przez QMP `device_add`/`device_del`);
+    - **dirty-rect:** `FbPacket.dirty` + szybka jasność (Q8 zamiast 3 dzieleń na piksel), ruch myszy odświeża tylko prostokąt kursora, mruganie kursora tekstowego w Terminalu/Notatkach wysyła tylko jego prostokąt (`DesktopClient::present_rect`);
+    - **zawieszanie:** jądro dopisywało nową capability przy każdym `ServiceLookup` (każde `libdelta::print`) i nie zwalniało zasobów IPC zakończonych procesów, więc tablica 384 wpisów zapełniała się i IPC gubiło wiadomości; teraz wyszukanie zwraca istniejący uchwyt, a `Exit` zwalnia capabilities/porty/usługi/IRQ procesu (w QEMU liczba zajętych wpisów stoi na ~29 przy wielu przełączeniach aplikacji).
+  - ⏳ Potwierdzenie na RPi 3B: klawiatura Redragon (kabel) wykryta przez hot-plug, płynny kursor, brak zawieszeń.
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 

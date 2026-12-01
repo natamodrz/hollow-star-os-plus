@@ -86,6 +86,8 @@ struct AppState {
     /// Caret blink phase and idle tick counter.
     note_caret_on: bool,
     note_blink_ticks: u32,
+    /// Caret rectangle `(x, y, w, h)` on screen from the last Notes render (blink presents).
+    note_caret_rect: core::cell::Cell<Option<(i32, i32, i32, i32)>>,
     /// Left button held after pressing inside the editor: drags extend the selection.
     note_dragging: bool,
     /// Settings slider row being dragged with the mouse.
@@ -140,6 +142,7 @@ impl AppState {
             note_find_active: false,
             note_caret_on: true,
             note_blink_ticks: 0,
+            note_caret_rect: core::cell::Cell::new(None),
             note_dragging: false,
             settings_drag: None,
             file_dir: [0; 64],
@@ -228,6 +231,8 @@ fn delta_main() -> usize {
     desktop.set_frost(app.cfg.blur);
     register_mode_menus(&desktop, app.mode, app.cfg.lang);
     let mut dirty = true;
+    // Only the Notes caret blinked: present just its rectangle (keeps the mouse cursor smooth).
+    let mut blink_only = false;
 
     loop {
         if dirty || app.in_gameplay {
@@ -249,9 +254,14 @@ fn delta_main() -> usize {
                     }
                 }
             }
+            app.note_caret_rect.set(None);
             render_app(&mut desktop.canvas, &app);
-            desktop.present();
+            match app.note_caret_rect.get() {
+                Some((x, y, w, h)) if blink_only => desktop.present_rect(x, y, w, h),
+                _ => desktop.present(),
+            }
             dirty = false;
+            blink_only = false;
         }
 
         let (key, ch) = match desktop.poll_event() {
@@ -261,6 +271,7 @@ fn delta_main() -> usize {
                     if app.note_blink_ticks >= 30 {
                         app.note_blink_ticks = 0;
                         app.note_caret_on = !app.note_caret_on;
+                        blink_only = !dirty;
                         dirty = true;
                     }
                 }
@@ -1088,9 +1099,13 @@ fn render_notes(c: &mut Canvas, app: &AppState, lang: Lang) {
         };
         c.draw_text(NOTES_TEXT_X, y, line, color);
 
-        if app.note_caret_on && !app.note_find_active && (start..=end).contains(&cursor) {
+        if !app.note_find_active && (start..=end).contains(&cursor) {
             let cx = NOTES_TEXT_X + note_measure(&bytes[..cursor - start]);
-            c.fill_rect(cx, y - 2, 2, 18, ACCENT_AMBER);
+            let (ox, oy) = c.origin();
+            app.note_caret_rect.set(Some((cx + ox, y - 2 + oy, 2, 18)));
+            if app.note_caret_on {
+                c.fill_rect(cx, y - 2, 2, 18, ACCENT_AMBER);
+            }
         }
     }
 
@@ -1942,6 +1957,7 @@ fn query_soc_temp_mc(fb_port: usize) -> Option<u32> {
         hw_active: 0,
         _pad: [0; 2],
         status: 0,
+        dirty: [0; 4],
     };
     let req = pack_msg(MSG_FB_GET_INFO, &req_pkt);
     let mut reply = IpcMessage::new(0);

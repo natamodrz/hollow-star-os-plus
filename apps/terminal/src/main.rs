@@ -155,11 +155,18 @@ fn delta_main() -> usize {
     );
 
     let mut dirty = true;
+    // Only the caret blinked: present just its cell (keeps the mouse cursor smooth).
+    let mut blink_only = false;
     loop {
         if dirty {
-            render_terminal(&mut desktop, &cfg, &term);
-            desktop.present();
+            let (cx, cy, cw, ch) = render_terminal(&mut desktop, &cfg, &term);
+            if blink_only {
+                desktop.present_rect(cx, cy, cw, ch);
+            } else {
+                desktop.present();
+            }
             dirty = false;
+            blink_only = false;
         }
 
         let (key, ch) = match desktop.poll_event() {
@@ -168,6 +175,7 @@ fn delta_main() -> usize {
                 if term.blink_ticks >= 30 {
                     term.blink_ticks = 0;
                     term.cursor_vis = !term.cursor_vis;
+                    blink_only = !dirty;
                     dirty = true;
                 }
                 libdelta_ui::sleep_ms(16);
@@ -612,7 +620,12 @@ fn exec_term_cmd<'a>(
     None
 }
 
-fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal) {
+/// Renders the whole terminal and returns the caret cell rectangle `(x, y, w, h)` on screen.
+fn render_terminal(
+    desktop: &mut DesktopClient,
+    cfg: &OsConfig,
+    term: &Terminal,
+) -> (i32, i32, i32, i32) {
     let lang = cfg.lang;
     let c = &mut desktop.canvas;
     let w = c.width as i32;
@@ -684,15 +697,10 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
     let input_str = core::str::from_utf8(&term.input[..term.input_len]).unwrap_or("");
     c.draw_mono_text(22 + 7 * MONO_WIDTH, prompt_y + 5, input_str, TEXT);
 
+    let cur_x = (22 + (7 + term.input_len as i32) * MONO_WIDTH).min(w - 28);
+    let caret = (cur_x, prompt_y + 6, MONO_WIDTH - 1, 13);
     if term.cursor_vis {
-        let cur_x = 22 + (7 + term.input_len as i32) * MONO_WIDTH;
-        c.fill_rect(
-            cur_x.min(w - 28),
-            prompt_y + 6,
-            MONO_WIDTH - 1,
-            13,
-            ACCENT_AMBER,
-        );
+        c.fill_rect(caret.0, caret.1, caret.2, caret.3, ACCENT_AMBER);
     }
 
     c.draw_text(
@@ -706,6 +714,7 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
         MUTED,
     );
     let _ = APP_W;
+    caret
 }
 
 fn register_term_menus(desktop: &DesktopClient, lang: Lang) {

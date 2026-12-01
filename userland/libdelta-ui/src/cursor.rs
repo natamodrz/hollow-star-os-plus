@@ -57,6 +57,12 @@ impl CursorSprite {
         }
     }
 
+    /// Screen rectangle `(x, y, w, h)` covered by the drawn cursor, if any.
+    pub fn bounds(&self) -> Option<(i32, i32, i32, i32)> {
+        self.drawn_at
+            .map(|(x, y)| (x, y, CURSOR_W as i32, CURSOR_H as i32))
+    }
+
     /// Whether the cursor is currently painted on the canvas.
     pub fn is_drawn(&self) -> bool {
         self.drawn_at.is_some()

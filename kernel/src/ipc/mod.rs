@@ -318,7 +318,53 @@ pub fn service_lookup(caller_pid: u64, name: &[u8]) -> Result<usize, isize> {
         .map(|s| s.port_id)
         .ok_or(errno::ENOENT)?;
 
+    // Reuse a capability the caller already holds for this port: `libdelta::print` and
+    // `wait_for_service` look services up on every call, and minting a new handle each time
+    // exhausted the global capability table after a while (every IPC then failed: system hang).
+    if let Some(cap) = ipc.caps.iter().find(|c| {
+        c.in_use
+            && !c.one_shot
+            && c.owner_pid == caller_pid
+            && c.port_id == port_id
+            && (c.rights & rights::SEND) == rights::SEND
+    }) {
+        return Ok(cap.handle);
+    }
     ipc.insert_cap(caller_pid, port_id, rights::SEND, false)
+}
+
+/// Releases every IPC resource of an exiting process: its capabilities, the ports it owns
+/// (plus any other process's capabilities to them, so a reused port id is never reachable
+/// through a stale handle) and its service registrations. Without this every app launch
+/// leaked table entries until all IPC failed.
+pub fn release_process(pid: u64) {
+    let mut ipc = IPC.lock();
+    for cap in ipc.caps.iter_mut() {
+        if cap.in_use && cap.owner_pid == pid {
+            cap.in_use = false;
+        }
+    }
+    for port_id in 0..MAX_PORTS {
+        if !(ipc.ports[port_id].in_use && ipc.ports[port_id].owner_pid == pid) {
+            continue;
+        }
+        ipc.free_port(port_id);
+        for cap in ipc.caps.iter_mut() {
+            if cap.in_use && cap.port_id == port_id {
+                cap.in_use = false;
+            }
+        }
+        for svc in ipc.services.iter_mut() {
+            if svc.in_use && svc.port_id == port_id {
+                svc.in_use = false;
+            }
+        }
+        for irq in ipc.irq_ports.iter_mut() {
+            if *irq == Some(port_id) {
+                *irq = None;
+            }
+        }
+    }
 }
 
 /// Sends `msg` to the port identified by `cap_handle`, blocking if the queue is full.

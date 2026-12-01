@@ -566,6 +566,20 @@ impl DesktopPacket {
     pub fn pointer_xy(&self) -> (u32, u32) {
         (self.arg as u32, (self.arg >> 32) as u32)
     }
+
+    /// `MSG_DESKTOP_PRESENT` damage rectangle: origin in `arg` (as [`Self::set_pointer_xy`]),
+    /// size in `width` / `height`. A zero size (legacy `present()`) means the whole frame.
+    pub fn set_damage(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        self.set_pointer_xy(x, y);
+        self.width = w;
+        self.height = h;
+    }
+
+    /// Damage rectangle `(x, y, w, h)` set by [`Self::set_damage`], if any.
+    pub fn damage(&self) -> Option<(u32, u32, u32, u32)> {
+        let (x, y) = self.pointer_xy();
+        (self.width > 0 && self.height > 0).then_some((x, y, self.width, self.height))
+    }
 }
 
 /// Display status/present payload packed into [`IpcMessage::data`] for `svc.fb`.
@@ -583,9 +597,32 @@ pub struct FbPacket {
     pub hw_active: u8,
     pub _pad: [u8; 2],
     pub status: i32,
+    /// `MSG_FB_PRESENT` damage rectangle `[x, y, w, h]` in pixels; `w == 0 || h == 0` presents
+    /// the whole frame. Appended in `v0.7.10-rc.3`: `drv-fb` zero-fills it for shorter (older) packets.
+    pub dirty: [u16; 4],
 }
 
 const _: () = assert!(core::mem::size_of::<FbPacket>() <= IPC_MAX_DATA);
+
+impl FbPacket {
+    /// All-zero packet (`dirty` = whole frame).
+    pub const fn empty() -> Self {
+        Self {
+            shm_id: 0,
+            width: 0,
+            height: 0,
+            pitch: 0,
+            bpp: 0,
+            shm_bytes: 0,
+            soc_temp_mc: 0,
+            brightness: 100,
+            hw_active: 0,
+            _pad: [0; 2],
+            status: 0,
+            dirty: [0; 4],
+        }
+    }
+}
 
 /// Real-time audio command/status payload packed into [`IpcMessage::data`] for `svc.audio`.
 #[repr(C)]

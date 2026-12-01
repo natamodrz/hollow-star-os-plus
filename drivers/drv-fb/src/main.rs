@@ -256,7 +256,7 @@ impl MailboxFb {
         42_000
     }
 
-    fn present_shm(&mut self, shm_id: u64, brightness: u8) -> i32 {
+    fn present_shm(&mut self, shm_id: u64, brightness: u8, dirty: [u16; 4]) -> i32 {
         if self.cached_shm_id != shm_id {
             if self.cached_shm_id != 0 {
                 let _ = libdelta::shm_unmap(self.cached_shm_id);
@@ -278,24 +278,39 @@ impl MailboxFb {
             return 0;
         }
 
-        let scale = u32::from(brightness.clamp(20, 100));
-        let row_pixels = self.width as usize;
+        // Damage rectangle (whole frame when empty), clipped to the mode.
+        let (fw, fh) = (self.width as usize, self.height as usize);
+        let [dx, dy, dw, dh] = dirty.map(usize::from);
+        let (x0, y0, x1, y1) = if dw == 0 || dh == 0 {
+            (0, 0, fw, fh)
+        } else {
+            (dx.min(fw), dy.min(fh), (dx + dw).min(fw), (dy + dh).min(fh))
+        };
+        if x0 >= x1 || y0 >= y1 {
+            return 0;
+        }
+        // Brightness as a Q8 multiplier (no per-pixel division: 3 divides per pixel made every
+        // cursor move a multi-ms full-frame job on a Cortex-A53).
+        let scale_q8 = (u32::from(brightness.clamp(20, 100)) * 256 + 50) / 100;
+        let row_pixels = fw;
         let dst_stride_u32 = (self.pitch as usize) / 4;
-        // SAFETY: `cached_shm_va` maps at least `width * height * 4` bytes and `fb_va` maps VideoCore VRAM.
+        let span = x1 - x0;
+        // SAFETY: `cached_shm_va` maps at least `width * height * 4` bytes and `fb_va` maps
+        // VideoCore VRAM of `pitch * height` bytes; `x0..x1` / `y0..y1` are clipped to the mode.
         unsafe {
             let src = self.cached_shm_va as *const u32;
             let dst = self.fb_va as *mut u32;
-            for y in 0..self.height as usize {
-                let s_row = src.add(y * row_pixels);
-                let d_row = dst.add(y * dst_stride_u32);
-                if scale == 100 {
-                    core::ptr::copy_nonoverlapping(s_row, d_row, row_pixels);
+            for y in y0..y1 {
+                let s_row = src.add(y * row_pixels + x0);
+                let d_row = dst.add(y * dst_stride_u32 + x0);
+                if scale_q8 >= 256 {
+                    core::ptr::copy_nonoverlapping(s_row, d_row, span);
                 } else {
-                    for x in 0..row_pixels {
+                    for x in 0..span {
                         let px = *s_row.add(x);
-                        let r = (((px >> 16) & 0xFF) * scale) / 100;
-                        let g = (((px >> 8) & 0xFF) * scale) / 100;
-                        let b = ((px & 0xFF) * scale) / 100;
+                        let r = (((px >> 16) & 0xFF) * scale_q8) >> 8;
+                        let g = (((px >> 8) & 0xFF) * scale_q8) >> 8;
+                        let b = ((px & 0xFF) * scale_q8) >> 8;
                         write_volatile(d_row.add(x), (r << 16) | (g << 8) | b);
                     }
                 }
@@ -303,6 +318,28 @@ impl MailboxFb {
         }
         0
     }
+}
+
+/// Unpacks an [`FbPacket`], zero-filling fields missing from shorter packets sent by binaries
+/// built before `dirty` was appended (backward compatible ABI).
+fn unpack_fb_packet(msg: &IpcMessage) -> FbPacket {
+    if let Some(p) = unpack_msg::<FbPacket>(msg) {
+        return p;
+    }
+    let mut p = FbPacket::empty();
+    let n = (msg.len as usize)
+        .min(core::mem::size_of::<FbPacket>())
+        .min(msg.data.len());
+    if n < 40 {
+        p.status = errno::EINVAL as i32;
+        return p;
+    }
+    // SAFETY: `FbPacket` is `repr(C)` plain old data; `n <= size_of::<FbPacket>()` bytes of
+    // initialized message payload are copied over its zero-initialized prefix.
+    unsafe {
+        core::ptr::copy_nonoverlapping(msg.data.as_ptr(), (&raw mut p).cast::<u8>(), n);
+    }
+    p
 }
 
 #[unsafe(no_mangle)]
@@ -352,19 +389,7 @@ fn delta_main() -> usize {
             continue;
         }
 
-        let mut pkt = unpack_msg::<FbPacket>(&msg).unwrap_or(FbPacket {
-            shm_id: 0,
-            width: 0,
-            height: 0,
-            pitch: 0,
-            bpp: 0,
-            shm_bytes: 0,
-            soc_temp_mc: 0,
-            brightness: 100,
-            hw_active: 0,
-            _pad: [0; 2],
-            status: errno::EINVAL as i32,
-        });
+        let mut pkt = unpack_fb_packet(&msg);
 
         match msg.tag {
             MSG_FB_GET_INFO => {
@@ -378,7 +403,7 @@ fn delta_main() -> usize {
                 pkt.status = 0;
             }
             MSG_FB_PRESENT => {
-                pkt.status = fb.present_shm(pkt.shm_id, pkt.brightness);
+                pkt.status = fb.present_shm(pkt.shm_id, pkt.brightness, pkt.dirty);
             }
             MSG_FB_SET_MODE => {
                 pkt.status = fb.set_mode(pkt.width, pkt.height);

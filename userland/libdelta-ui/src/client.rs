@@ -219,6 +219,23 @@ impl DesktopClient {
         let _ = libdelta::port_call(self.port_cap, &req, &mut reply);
     }
 
+    /// Presents only the screen rectangle `(x, y, w, h)` (e.g. a blinking caret), so the
+    /// compositor copies and flushes a few hundred pixels instead of the whole frame. The rest
+    /// of the canvas must be unchanged since the last present.
+    pub fn present_rect(&self, x: i32, y: i32, w: i32, h: i32) {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = (x + w, y + h);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let mut pkt = DesktopPacket::empty();
+        pkt.shm_id = self.shm_id;
+        pkt.set_damage(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
+        let req = pack_msg(MSG_DESKTOP_PRESENT, &pkt);
+        let mut reply = IpcMessage::new(0);
+        let _ = libdelta::port_call(self.port_cap, &req, &mut reply);
+    }
+
     /// Polls one unified keyboard event (`svc.kbd`) from the compositor.
     ///
     /// Legacy keyboard-only API: mouse clicks are dropped and wheel steps are translated to
