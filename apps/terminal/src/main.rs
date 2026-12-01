@@ -133,7 +133,11 @@ fn delta_main() -> usize {
 
     let mut term = Terminal::new();
     term.println_wrapped(
-        "Hollow Star OS+ Terminal Emulator v0.6.0-rc.2 (Ubuntu / Mono 8x14)",
+        concat!(
+            "Hollow Star OS+ Terminal Emulator v",
+            env!("CARGO_PKG_VERSION"),
+            " (Ubuntu / Mono 8x14)"
+        ),
         ACCENT,
     );
     term.println_wrapped(
@@ -462,7 +466,10 @@ fn exec_term_cmd<'a>(
             {
                 term.println_wrapped(s, TEXT);
             } else {
-                term.println_wrapped("Delta Kernel AArch64 v0.6.0-rc.2", TEXT);
+                term.println_wrapped(
+                    concat!("Delta Kernel AArch64 v", env!("CARGO_PKG_VERSION")),
+                    TEXT,
+                );
             }
         }
         "sysinfo" => {

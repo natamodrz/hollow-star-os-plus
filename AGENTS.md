@@ -28,6 +28,9 @@
 - **Verification:** Every kernel milestone must boot cleanly and pass smoke tests under `qemu-system-aarch64 -M raspi3b` before testing on physical hardware.
 - **Documentation:** Keep `docs/architecture.md` and `docs/scheduler.md` updated whenever IPC syscalls, memory maps, or scheduling policies change.
 - **Multi-Prompt Scope Rule (`docs/features_tba.md`):** If a requested feature is too large to implement cleanly in a single prompt/turn, break down and append its remaining scope to `docs/features_tba.md` (mirroring the milestone format of `docs/MILESTONES.md`) and update `memory/PROJECT_PLUS.md`.
+- **RC & Patch Versioning Rule (`X.Y.Z-rc.N`):**
+  - Implementing a **`TBA-*` milestone** increments the **`RC`** suffix by `+1` (`X.Y.Z-rc.N` → `X.Y.Z-rc.(N+1)`).
+  - Implementing any **smaller change or bugfix** (UI tweaks, keyboard/graphics fixes, etc.) increments **`PATCH` (`Z`)** by `+1` (`X.Y.Z-rc.N` → `X.Y.(Z+1)-rc.N`, or `X.Y.(Z+1)` post-release) consistently in `Cargo.toml`, `tools/mk_sdcard.py`, `docs/`, and `memory/PROJECT_PLUS.md`.
 
 ## Milestone Roadmap
 - **M1 (Boot & Serial):** EL2 -> EL1 drop, Rust entry point, Mini-UART/PL011 output in QEMU `raspi3b` & real RPi 3B, DTB parsing.

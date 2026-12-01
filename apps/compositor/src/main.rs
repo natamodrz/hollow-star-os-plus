@@ -893,7 +893,13 @@ impl CompositorState {
             c.draw_box(x, y, w, h, PANEL, ACCENT_YELLOW);
         }
         c.draw_arc_star(x + w / 2, y + 34, 14, ACCENT_YELLOW, ACCENT_AMBER);
-        c.draw_text_centered(x + w / 2, y + 60, "Hollow Star OS+ v0.6.0-rc.2", TEXT, 1);
+        c.draw_text_centered(
+            x + w / 2,
+            y + 60,
+            concat!("Hollow Star OS+ v", env!("CARGO_PKG_VERSION")),
+            TEXT,
+            1,
+        );
         c.draw_text_centered(
             x + w / 2,
             y + 84,
