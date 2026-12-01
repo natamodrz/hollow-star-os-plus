@@ -3,13 +3,85 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 //! Standalone `1st Setup` Wizard (`/system/apps/Setup.hsapp/exec`).
+//!
+//! Keyboard or mouse: click a language card, click a clock/date field to select it and click
+//! its `-` / `+` halves to adjust, and use the `Back` / `Next` buttons.
 
-use libdelta_ui::delta_abi::{KeyCode, SVC_VFS, SysCaps};
+use libdelta_ui::delta_abi::{KeyCode, SVC_VFS, SysCaps, pointer_btn};
 use libdelta_ui::gfx::{
-    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BAR_H, BG, BORDER, CYAN, MUTED, OK_GREEN, PANEL,
-    TEXT,
+    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL,
+    PANEL_ALT, TEXT,
 };
-use libdelta_ui::{ArcSharpStyle, BufWriter, DesktopClient, Lang, OsConfig, tr, wireless_enabled};
+use libdelta_ui::{
+    ArcSharpStyle, BufWriter, DesktopClient, InputEvent, Lang, OsConfig, Rect, app_origin,
+    draw_wallpaper, to_app_local, tr, wireless_enabled,
+};
+
+const LANG_EN: Rect = Rect::new(46, 134, 548, 56);
+const LANG_PL: Rect = Rect::new(46, 206, 548, 56);
+const BTN_BACK: Rect = Rect::new(46, 396, 120, 28);
+const BTN_NEXT: Rect = Rect::new(474, 396, 120, 28);
+const BTN_FINISH: Rect = Rect::new(130, 326, 380, 46);
+/// Clock / date field boxes: hours, minutes, day, month, year.
+const TIME_FIELDS: [Rect; 5] = [
+    Rect::new(130, 148, 170, 88),
+    Rect::new(340, 148, 170, 88),
+    Rect::new(130, 286, 104, 56),
+    Rect::new(258, 286, 104, 56),
+    Rect::new(386, 286, 124, 56),
+];
+
+/// Maps a click at app-local `(x, y)` to the equivalent key for the current wizard step.
+fn click_to_key(step: usize, time_field: &mut usize, x: i32, y: i32) -> Option<(KeyCode, u8)> {
+    if step > 0 && BTN_BACK.contains(x, y) {
+        return Some((KeyCode::Esc, 0));
+    }
+    if step < 2 && BTN_NEXT.contains(x, y) {
+        return Some((KeyCode::Enter, 0));
+    }
+    match step {
+        0 if LANG_EN.contains(x, y) => Some((KeyCode::Char, b'1')),
+        0 if LANG_PL.contains(x, y) => Some((KeyCode::Char, b'2')),
+        1 => {
+            let idx = TIME_FIELDS.iter().position(|r| r.contains(x, y))?;
+            if idx != *time_field {
+                *time_field = idx;
+                return Some((KeyCode::None, 0));
+            }
+            let r = TIME_FIELDS[idx];
+            Some((
+                if x < r.x + r.w / 2 {
+                    KeyCode::Left
+                } else {
+                    KeyCode::Right
+                },
+                0,
+            ))
+        }
+        2 if BTN_FINISH.contains(x, y) => Some((KeyCode::Enter, 0)),
+        _ => None,
+    }
+}
+
+fn draw_button(c: &mut Canvas, r: Rect, label: &str, primary: bool) {
+    c.draw_arc_box(
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        ArcSharpStyle::pda_tile(),
+        if primary { PANEL_ALT } else { PANEL },
+        if primary { ACCENT_YELLOW } else { BORDER },
+        if primary { ACCENT_AMBER } else { BORDER },
+    );
+    c.draw_text_centered(
+        r.x + r.w / 2,
+        r.y + (r.h - 14) / 2,
+        label,
+        if primary { ACCENT } else { TEXT },
+        1,
+    );
+}
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -21,6 +93,7 @@ fn delta_main() -> usize {
 
     let mut cfg = OsConfig::defaults();
     cfg.load_from_vfs(vfs);
+    desktop.set_frost(cfg.blur);
     register_setup_menus(&desktop, cfg.lang);
 
     let mut step = 0usize; // 0: Language, 1: Clock, 2: Ready
@@ -34,9 +107,27 @@ fn delta_main() -> usize {
             dirty = false;
         }
 
-        let Some((key, ch)) = desktop.poll_key() else {
-            libdelta_ui::sleep_ms(16);
-            continue;
+        let (key, ch) = match desktop.poll_event() {
+            None => {
+                libdelta_ui::sleep_ms(16);
+                continue;
+            }
+            Some(InputEvent::Key(k, c)) => (k, c),
+            Some(InputEvent::Scroll(d)) => (if d > 0 { KeyCode::Up } else { KeyCode::Down }, 0),
+            Some(InputEvent::Click { x, y, buttons }) => {
+                if buttons & pointer_btn::LEFT == 0 {
+                    continue;
+                }
+                let (lx, ly) = to_app_local(desktop.canvas.width, desktop.canvas.height, x, y);
+                match click_to_key(step, &mut time_field, lx, ly) {
+                    Some((KeyCode::None, _)) => {
+                        dirty = true;
+                        continue;
+                    }
+                    Some(k) => k,
+                    None => continue,
+                }
+            }
         };
 
         if key == KeyCode::MenuAction {
@@ -206,20 +297,19 @@ fn render_setup(
 ) {
     let lang = cfg.lang;
     let c = &mut desktop.canvas;
-    c.set_origin(0, 0);
-    c.clear(BG);
-    let ox = ((c.width as i32) - 640) / 2;
-    let oy = BAR_H as i32 + ((c.height as i32 - BAR_H as i32 - 446).max(0)) / 2;
+    draw_wallpaper(c);
+    let (ox, oy) = app_origin(c.width, c.height);
     c.set_origin(ox, oy);
 
-    // Outer setup card
-    c.draw_arc_box(
+    // Outer setup card (frosted glass over the wallpaper, strength from `os.cfg` `blur=`)
+    c.frost_box(
         24,
         18,
         (APP_W - 48) as i32,
         412,
         ArcSharpStyle::modal(),
         PANEL,
+        200,
         ACCENT_YELLOW,
         ACCENT_AMBER,
     );
@@ -296,14 +386,15 @@ fn render_setup(
             );
             c.draw_text(
                 46,
-                390,
+                370,
                 tr(
                     lang,
-                    "[Up/Down/Tab/1/2] Switch language   [Enter] Next step   [F1] Help",
-                    "[Strzalki/Tab/1/2] Zmien jezyk   [Enter] Dalej   [F1] Pomoc",
+                    "[Up/Down/Tab/1/2] or click: language   [Enter] Next   [F1] Help",
+                    "[Strzalki/Tab/1/2] lub klik: jezyk   [Enter] Dalej   [F1] Pomoc",
                 ),
                 CYAN,
             );
+            draw_button(c, BTN_NEXT, tr(lang, "Next >", "Dalej >"), true);
         }
         1 => {
             c.draw_text(
@@ -428,14 +519,19 @@ fn render_setup(
 
             c.draw_text(
                 46,
-                390,
+                372,
                 tr(
                     lang,
-                    "[Up/Down] Field   [Left/Right] -/+   [Enter] Next   [Esc] Back",
-                    "[Gora/Dol] Pole   [Lewo/Prawo] -/+   [Enter] Dalej   [Esc] Wstecz",
+                    "[Up/Down] Field  [Left/Right] -/+  Mouse: click field, left/right half",
+                    "[Gora/Dol] Pole  [Lewo/Prawo] -/+  Mysz: klik pola, lewa/prawa polowa",
                 ),
                 CYAN,
             );
+            let sel = TIME_FIELDS[time_field.min(4)];
+            c.draw_text(sel.x + 6, sel.y + sel.h / 2 - 7, "-", ACCENT_AMBER);
+            c.draw_text_right(sel.x + sel.w - 6, sel.y + sel.h / 2 - 7, "+", ACCENT_AMBER);
+            draw_button(c, BTN_BACK, tr(lang, "< Back", "< Wstecz"), false);
+            draw_button(c, BTN_NEXT, tr(lang, "Next >", "Dalej >"), true);
         }
         _ => {
             c.draw_text(
@@ -491,6 +587,7 @@ fn render_setup(
                 MUTED,
             );
 
+            draw_button(c, BTN_BACK, tr(lang, "< Back", "< Wstecz"), false);
             c.draw_box(130, 326, 380, 46, PANEL, ACCENT);
             c.draw_text_centered(
                 320,

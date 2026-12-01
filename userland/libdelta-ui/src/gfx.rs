@@ -50,6 +50,9 @@ pub struct Canvas {
     pub height: usize,
     ox: i32,
     oy: i32,
+    /// Full-surface scratch buffer used by [`Canvas::frost_box`] (`None` = frosted blur disabled).
+    frost: Option<&'static mut [u32]>,
+    frost_radius: u8,
 }
 
 impl Canvas {
@@ -66,6 +69,61 @@ impl Canvas {
             height,
             ox: 0,
             oy: 0,
+            frost: None,
+            frost_radius: 0,
+        }
+    }
+
+    /// Attaches a `width * height` scratch buffer and blur radius for [`Self::frost_box`].
+    /// `radius == 0` or `scratch == None` renders frosted boxes as solid panels.
+    pub fn set_frost(&mut self, scratch: Option<&'static mut [u32]>, radius: u8) {
+        self.frost = scratch.filter(|s| s.len() >= self.width * self.height);
+        self.frost_radius = radius;
+    }
+
+    /// Current frosted blur radius (`0` when disabled or no scratch buffer is attached).
+    pub fn frost_radius(&self) -> u8 {
+        if self.frost.is_some() {
+            self.frost_radius
+        } else {
+            0
+        }
+    }
+
+    /// Draws a translucent frosted-glass panel (blurred backdrop + `tint` at `alpha` + gradient
+    /// border) when blur is enabled, otherwise a solid `tint` panel with the same silhouette.
+    #[allow(clippy::too_many_arguments)]
+    pub fn frost_box(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        style: ArcSharpStyle,
+        tint: u32,
+        alpha: u8,
+        border_a: u32,
+        border_b: u32,
+    ) {
+        let radius = usize::from(self.frost_radius);
+        match self.frost.take() {
+            Some(scratch) if radius > 0 => {
+                self.draw_frosted_box(
+                    Rect::new(x, y, w, h),
+                    style,
+                    radius,
+                    tint,
+                    alpha,
+                    border_a,
+                    border_b,
+                    scratch,
+                );
+                self.frost = Some(scratch);
+            }
+            other => {
+                self.frost = other;
+                self.draw_arc_box(x, y, w, h, style, tint, border_a, border_b);
+            }
         }
     }
 

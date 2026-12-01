@@ -21,7 +21,8 @@ use libdelta_ui::gfx::{
 };
 use libdelta_ui::{
     ArcSharpStyle, BufWriter, CornerStyle, DesktopClient, IconKind, InputEvent, Lang, OsConfig,
-    Rect, draw_launcher_grid_icon, draw_rich_icon, ease_out_cubic, measure_ubuntu, sleep_ms, tr,
+    Rect, draw_launcher_grid_icon, draw_rich_icon, draw_wallpaper, ease_out_cubic, measure_ubuntu,
+    sleep_ms, tr,
 };
 
 struct AppEntry {
@@ -548,7 +549,15 @@ fn animate_start_window(
     }
 }
 
-fn blur_scratch(blur_shm: Option<(u64, usize)>, w: usize, h: usize) -> Option<&'static mut [u32]> {
+fn blur_scratch(
+    blur_shm: Option<(u64, usize)>,
+    w: usize,
+    h: usize,
+    strength: u8,
+) -> Option<&'static mut [u32]> {
+    if strength == 0 {
+        return None;
+    }
     let (_, va) = blur_shm?;
     // SAFETY: `blur_shm` is exclusively owned by `Launcher.hsapp` sized for `w * h * 4` bytes.
     Some(unsafe { core::slice::from_raw_parts_mut(va as *mut u32, w * h) })
@@ -570,60 +579,6 @@ fn render_scene(
     if state.focus == FocusArea::StartWindow || launcher_scale_q8.is_some() {
         draw_centered_start_window(c, state, blur_shm, launcher_scale_q8.unwrap_or(255));
     }
-}
-
-fn draw_wallpaper(c: &mut Canvas) {
-    let w = c.width as i32;
-    let h = c.height as i32;
-
-    c.fill_gradient_v(0, 0, w, h / 2, 0x000A_0F1D, 0x0015_2038);
-    c.fill_gradient_v(0, h / 2, w, h - h / 2, 0x0015_2038, 0x001D_2A44);
-
-    c.fill_rect_alpha(w / 2 - 140, 48, 280, 96, 0x002B_2418, 42);
-    c.fill_rect_alpha(12, h - 108, 280, 88, 0x0022_3354, 48);
-
-    const STARS: [(u16, u16, u8); 28] = [
-        (42, 64, 1),
-        (110, 148, 2),
-        (165, 88, 1),
-        (214, 198, 2),
-        (272, 120, 1),
-        (340, 260, 2),
-        (418, 92, 1),
-        (486, 174, 2),
-        (542, 74, 1),
-        (590, 132, 2),
-        (76, 290, 1),
-        (144, 342, 2),
-        (230, 312, 1),
-        (308, 368, 2),
-        (456, 284, 1),
-        (518, 326, 2),
-        (580, 240, 1),
-        (612, 360, 2),
-        (92, 210, 1),
-        (380, 200, 1),
-        (492, 68, 2),
-        (28, 380, 1),
-        (264, 250, 2),
-        (402, 355, 1),
-        (555, 395, 2),
-        (190, 62, 1),
-        (356, 140, 2),
-        (444, 215, 1),
-    ];
-    for &(sx, sy, kind) in &STARS {
-        let px = ((i32::from(sx) * w) / 640).clamp(4, w - 5);
-        let py = ((i32::from(sy) * h) / 480).clamp(BAR_H as i32 + 6, h - 18);
-        let col = if kind == 2 { ACCENT_AMBER } else { TEXT };
-        c.put_px_alpha(px, py, col, if kind == 2 { 110 } else { 80 });
-        if kind == 2 {
-            c.put_px_alpha(px + 1, py, col, 45);
-            c.put_px_alpha(px, py + 1, col, 45);
-        }
-    }
-
-    c.draw_arc_star(w / 2, h / 2 + 12, 64, 0x0024_304A, 0x002D_384E);
 }
 
 fn draw_desktop_clock_and_date(c: &mut Canvas, cfg: &OsConfig) {
@@ -740,11 +695,11 @@ fn draw_dock(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usiz
         bottom_right: CornerStyle::Rounded(12),
         bottom_left: CornerStyle::Rounded(12),
     };
-    if let Some(scratch) = blur_scratch(blur_shm, w, h) {
+    if let Some(scratch) = blur_scratch(blur_shm, w, h, state.cfg.blur) {
         c.draw_frosted_box(
             dock_rect,
             dock_style,
-            4,
+            usize::from(state.cfg.blur),
             PANEL,
             180,
             BORDER,
@@ -881,11 +836,11 @@ fn draw_centered_start_window(
         bottom_left: CornerStyle::Rounded(12),
     };
     let rect = Rect::new(win_x, win_y, win_w, win_h);
-    if let Some(scratch) = blur_scratch(blur_shm, c.width, c.height) {
+    if let Some(scratch) = blur_scratch(blur_shm, c.width, c.height, state.cfg.blur) {
         c.draw_frosted_box(
             rect,
             style,
-            5,
+            usize::from(state.cfg.blur) + 1,
             PANEL,
             195,
             ACCENT_YELLOW,

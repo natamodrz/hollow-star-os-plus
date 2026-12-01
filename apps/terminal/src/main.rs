@@ -5,14 +5,19 @@
 //! Graphical Terminal Emulator (`/system/apps/Terminal.hsapp/exec`).
 //!
 //! Uses crisp `8x14` monospace rendering, command history, and full VFS/DeltaFS inspection.
+//! Clipboard: `Ctrl+V` / right-click pastes into the prompt, `Ctrl+X` cuts the prompt, and the
+//! `Edit` menu copies the prompt or the last output line (`Ctrl+C` stays the shell interrupt).
+//! The wheel walks command history; panels are frosted with the Settings blur strength.
 
 use libdelta_ui::MONO_WIDTH;
-use libdelta_ui::delta_abi::{KeyCode, SVC_VFS, SysCaps, VfsPartitionStat};
+use libdelta_ui::delta_abi::{CLIPBOARD_MAX, KeyCode, SVC_VFS, SysCaps, VfsPartitionStat};
 use libdelta_ui::gfx::{
-    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BAR_H, BG, BORDER, CYAN, MUTED, OK_GREEN, PANEL,
+    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BAR_H, BORDER, CYAN, MUTED, OK_GREEN, PANEL,
     PANEL_ALT, TEXT, WARN_RED,
 };
-use libdelta_ui::{ArcSharpStyle, BufWriter, DesktopClient, Lang, OsConfig, tr};
+use libdelta_ui::{
+    ArcSharpStyle, BufWriter, DesktopClient, InputEvent, Lang, OsConfig, draw_wallpaper, tr,
+};
 
 const MAX_COLS: usize = 74;
 const SCROLL_LINES: usize = 48;
@@ -129,6 +134,7 @@ fn delta_main() -> usize {
 
     let mut cfg = OsConfig::defaults();
     cfg.load_from_vfs(vfs);
+    desktop.set_frost(cfg.blur);
     register_term_menus(&desktop, cfg.lang);
 
     let mut term = Terminal::new();
@@ -153,15 +159,27 @@ fn delta_main() -> usize {
             dirty = false;
         }
 
-        let Some((key, ch)) = desktop.poll_key() else {
-            term.blink_ticks = term.blink_ticks.wrapping_add(1);
-            if term.blink_ticks >= 30 {
-                term.blink_ticks = 0;
-                term.cursor_vis = !term.cursor_vis;
-                dirty = true;
+        let (key, ch) = match desktop.poll_event() {
+            None => {
+                term.blink_ticks = term.blink_ticks.wrapping_add(1);
+                if term.blink_ticks >= 30 {
+                    term.blink_ticks = 0;
+                    term.cursor_vis = !term.cursor_vis;
+                    dirty = true;
+                }
+                libdelta_ui::sleep_ms(16);
+                continue;
             }
-            libdelta_ui::sleep_ms(16);
-            continue;
+            Some(InputEvent::Key(k, c)) => (k, c),
+            Some(InputEvent::Scroll(d)) => (if d > 0 { KeyCode::Up } else { KeyCode::Down }, 0),
+            // Right click pastes (classic terminal behaviour); left click just focuses.
+            Some(InputEvent::Click { buttons, .. }) => {
+                if buttons & libdelta_ui::delta_abi::pointer_btn::RIGHT != 0 {
+                    (KeyCode::CtrlV, 0)
+                } else {
+                    continue;
+                }
+            }
         };
 
         term.cursor_vis = true;
@@ -185,6 +203,20 @@ fn delta_main() -> usize {
                     term.clear_lines();
                     dirty = true;
                 }
+                6 => {
+                    desktop.clipboard_set(&term.input[..term.input_len]);
+                }
+                7 => {
+                    if term.count > 0 {
+                        let idx = (term.head + term.count - 1) % SCROLL_LINES;
+                        let ln = &term.lines[idx];
+                        desktop.clipboard_set(&ln.text[..ln.len]);
+                    }
+                }
+                8 => {
+                    paste_into_prompt(&mut term, &desktop);
+                    dirty = true;
+                }
                 5 => {
                     desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
                     return 0;
@@ -206,6 +238,15 @@ fn delta_main() -> usize {
             KeyCode::CtrlC => {
                 term.input_len = 0;
                 term.println_wrapped("^C", WARN_RED);
+                dirty = true;
+            }
+            KeyCode::CtrlV => {
+                paste_into_prompt(&mut term, &desktop);
+                dirty = true;
+            }
+            KeyCode::CtrlX => {
+                desktop.clipboard_set(&term.input[..term.input_len]);
+                term.input_len = 0;
                 dirty = true;
             }
             KeyCode::Backspace => {
@@ -281,6 +322,21 @@ fn delta_main() -> usize {
                 dirty = true;
             }
             _ => {}
+        }
+    }
+}
+
+/// Inserts printable clipboard bytes into the prompt (stops at the first newline).
+fn paste_into_prompt(term: &mut Terminal, desktop: &DesktopClient) {
+    let mut clip = [0u8; CLIPBOARD_MAX];
+    let n = desktop.clipboard_get(&mut clip);
+    for &b in &clip[..n] {
+        if b == b'\n' || b == b'\r' {
+            break;
+        }
+        if (0x20..=0x7E).contains(&b) && term.input_len < term.input.len() {
+            term.input[term.input_len] = b;
+            term.input_len += 1;
         }
     }
 }
@@ -525,18 +581,18 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
     let c = &mut desktop.canvas;
     let w = c.width as i32;
     let h = c.height as i32;
-    c.set_origin(0, 0);
-    c.clear(BG);
+    draw_wallpaper(c);
 
     let top_y = BAR_H as i32 + 6;
-    // Header chrome (Ubuntu proportional font)
-    c.draw_arc_box(
+    // Header chrome (Ubuntu proportional font, frosted glass)
+    c.frost_box(
         12,
         top_y,
         w - 24,
         32,
         ArcSharpStyle::cyberdeck_card(),
         PANEL,
+        205,
         ACCENT_YELLOW,
         ACCENT_AMBER,
     );
@@ -560,13 +616,14 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
     // Console body adapts dynamically to full active display resolution below persistent Topbar.
     let body_y = top_y + 38;
     let body_h = (h - body_y - 30).max(140);
-    c.draw_arc_box(
+    c.frost_box(
         12,
         body_y,
         w - 24,
         body_h,
         ArcSharpStyle::sharp(),
         0x000F_1420,
+        232,
         BORDER,
         BORDER,
     );
@@ -630,12 +687,18 @@ fn register_term_menus(desktop: &DesktopClient, lang: Lang) {
         (4, tr(lang, "Clear Terminal", "Wyczysc ekran")),
         (5, tr(lang, "Exit to Desktop", "Wyjdz na Pulpit")),
     ];
+    let edit_items = [
+        (6, tr(lang, "Copy Prompt Line", "Kopiuj linie polecenia")),
+        (7, tr(lang, "Copy Last Output", "Kopiuj ostatni wynik")),
+        (8, tr(lang, "Paste (Ctrl+V)", "Wklej (Ctrl+V)")),
+    ];
     let power_items = [
         (10, tr(lang, "Reboot / Reset", "Uruchom ponownie")),
         (11, tr(lang, "Shut Down", "Wylacz")),
     ];
     desktop.set_contextual_menus(&[
         (tr(lang, "Shell", "Powłoka"), &shell_items),
+        (tr(lang, "Edit", "Edycja"), &edit_items),
         (tr(lang, "Power", "Zasilanie"), &power_items),
     ]);
 }

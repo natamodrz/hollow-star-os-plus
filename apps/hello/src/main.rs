@@ -115,7 +115,13 @@ fn delta_main() -> usize {
         desktop.present();
 
         loop {
-            if let Some((key, ch)) = desktop.poll_key() {
+            let event = match desktop.poll_event() {
+                // Any click returns to the Launcher (same as the on-screen `[Enter / Esc]` button).
+                Some(libdelta_ui::InputEvent::Click { .. }) => Some((KeyCode::Enter, 0)),
+                Some(libdelta_ui::InputEvent::Key(k, c)) => Some((k, c)),
+                _ => None,
+            };
+            if let Some((key, ch)) = event {
                 if key == KeyCode::MenuAction {
                     match ch {
                         10 => {

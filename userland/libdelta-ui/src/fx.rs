@@ -141,45 +141,63 @@ pub fn box_blur_region(
         return;
     }
 
-    let r = radius as isize;
+    // Sliding-window box blur: O(1) per pixel regardless of `radius` (window clamped to region).
+    let r = radius.min(cw.max(ch));
     for py in 0..ch {
-        let row_off = (ry + py) * width;
-        let out_off = py * cw;
-        for px in 0..cw {
-            let mut sr = 0u32;
-            let mut sg = 0u32;
-            let mut sb = 0u32;
-            let mut count = 0u32;
-            let sx0 = (px as isize - r).max(0) as usize;
-            let sx1 = (px as isize + r).min((cw - 1) as isize) as usize;
-            for sx in sx0..=sx1 {
-                let c = pixels[row_off + rx + sx];
+        let row = &pixels[(ry + py) * width + rx..(ry + py) * width + rx + cw];
+        let out = &mut scratch[py * cw..py * cw + cw];
+        let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
+        for &c in &row[..(r + 1).min(cw)] {
+            sr += (c >> 16) & 0xFF;
+            sg += (c >> 8) & 0xFF;
+            sb += c & 0xFF;
+        }
+        for (px, o) in out.iter_mut().enumerate() {
+            let lo = px.saturating_sub(r);
+            let hi = (px + r).min(cw - 1);
+            let count = (hi - lo + 1) as u32;
+            *o = ((sr / count) << 16) | ((sg / count) << 8) | (sb / count);
+            if px + r + 1 < cw {
+                let c = row[px + r + 1];
                 sr += (c >> 16) & 0xFF;
                 sg += (c >> 8) & 0xFF;
                 sb += c & 0xFF;
-                count += 1;
             }
-            scratch[out_off + px] = ((sr / count) << 16) | ((sg / count) << 8) | (sb / count);
+            if px >= r {
+                let c = row[px - r];
+                sr -= (c >> 16) & 0xFF;
+                sg -= (c >> 8) & 0xFF;
+                sb -= c & 0xFF;
+            }
         }
     }
 
-    for py in 0..ch {
-        let row_off = (ry + py) * width;
-        let sy0 = (py as isize - r).max(0) as usize;
-        let sy1 = (py as isize + r).min((ch - 1) as isize) as usize;
-        for px in 0..cw {
-            let mut sr = 0u32;
-            let mut sg = 0u32;
-            let mut sb = 0u32;
-            let mut count = 0u32;
-            for sy in sy0..=sy1 {
-                let c = scratch[sy * cw + px];
+    for px in 0..cw {
+        let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
+        for sy in 0..(r + 1).min(ch) {
+            let c = scratch[sy * cw + px];
+            sr += (c >> 16) & 0xFF;
+            sg += (c >> 8) & 0xFF;
+            sb += c & 0xFF;
+        }
+        for py in 0..ch {
+            let lo = py.saturating_sub(r);
+            let hi = (py + r).min(ch - 1);
+            let count = (hi - lo + 1) as u32;
+            pixels[(ry + py) * width + rx + px] =
+                ((sr / count) << 16) | ((sg / count) << 8) | (sb / count);
+            if py + r + 1 < ch {
+                let c = scratch[(py + r + 1) * cw + px];
                 sr += (c >> 16) & 0xFF;
                 sg += (c >> 8) & 0xFF;
                 sb += c & 0xFF;
-                count += 1;
             }
-            pixels[row_off + rx + px] = ((sr / count) << 16) | ((sg / count) << 8) | (sb / count);
+            if py >= r {
+                let c = scratch[(py - r) * cw + px];
+                sr -= (c >> 16) & 0xFF;
+                sg -= (c >> 8) & 0xFF;
+                sb -= c & 0xFF;
+            }
         }
     }
 }
@@ -406,6 +424,52 @@ mod tests {
         assert_eq!(ease_out_cubic(Q16_ONE), Q16_ONE);
         assert!(ease_out_cubic(Q16_ONE / 2) > Q16_ONE / 2);
         assert_eq!(ease_in_out_quad(Q16_ONE / 2), Q16_ONE / 2);
+    }
+
+    #[test]
+    fn sliding_box_blur_matches_naive_reference() {
+        extern crate std;
+        let (w, h) = (23usize, 17usize);
+        let mut px: std::vec::Vec<u32> = (0..w * h)
+            .map(|i| ((i as u32).wrapping_mul(2_654_435_761) >> 8) & 0x00FF_FFFF)
+            .collect();
+        let orig = px.clone();
+        let rect = Rect::new(2, 1, 19, 14);
+        for radius in [1usize, 3, 8, 40] {
+            px.copy_from_slice(&orig);
+            let mut scratch = std::vec![0u32; w * h];
+            box_blur_region(&mut px, w, h, rect, radius, &mut scratch);
+            // Naive clamped-window reference.
+            let (cw, ch) = (19usize, 14usize);
+            let r = radius as isize;
+            let mut tmp = std::vec![0u32; cw * ch];
+            let avg = |vals: &mut dyn Iterator<Item = u32>| {
+                let (mut a, mut b, mut c, mut n) = (0u32, 0u32, 0u32, 0u32);
+                for v in vals {
+                    a += (v >> 16) & 0xFF;
+                    b += (v >> 8) & 0xFF;
+                    c += v & 0xFF;
+                    n += 1;
+                }
+                ((a / n) << 16) | ((b / n) << 8) | (c / n)
+            };
+            for y in 0..ch {
+                for x in 0..cw {
+                    let lo = (x as isize - r).max(0) as usize;
+                    let hi = (x as isize + r).min(cw as isize - 1) as usize;
+                    tmp[y * cw + x] = avg(&mut (lo..=hi).map(|sx| orig[(1 + y) * w + 2 + sx]));
+                }
+            }
+            for y in 0..ch {
+                for x in 0..cw {
+                    let lo = (y as isize - r).max(0) as usize;
+                    let hi = (y as isize + r).min(ch as isize - 1) as usize;
+                    let want = avg(&mut (lo..=hi).map(|sy| tmp[sy * cw + x]));
+                    assert_eq!(px[(1 + y) * w + 2 + x], want, "r={radius} x={x} y={y}");
+                }
+            }
+            assert_eq!(px[0], orig[0]);
+        }
     }
 
     #[test]

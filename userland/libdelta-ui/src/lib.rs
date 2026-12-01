@@ -12,6 +12,7 @@ pub mod gfx;
 pub mod i18n;
 pub mod icons;
 pub mod ubuntu;
+pub mod widgets;
 
 pub use client::{DesktopClient, InputEvent};
 pub use cursor::{CursorSprite, PointerTracker, PointerUpdate};
@@ -21,13 +22,15 @@ pub use fx::{
 };
 pub use gfx::{APP_H, APP_W, BAR_H, Canvas, FB_H, FB_W};
 pub use i18n::{
-    BufWriter, DEFAULT_PINNED_MASK, DISPLAY_MODES, Lang, OsConfig, tr, wireless_enabled,
+    BLUR_DEFAULT, BLUR_MAX, BufWriter, DEFAULT_PINNED_MASK, DISPLAY_MODES, Lang, OsConfig, tr,
+    wireless_enabled,
 };
 pub use icons::{
     IconKind, draw_battery_icon, draw_bluetooth_icon, draw_icon_2x, draw_launcher_grid_icon,
     draw_network_icon, draw_power_icon, draw_rich_icon,
 };
 pub use ubuntu::{FONT_HEIGHT, MONO_WIDTH, measure_ubuntu};
+pub use widgets::{Slider, app_origin, draw_wallpaper, to_app_local};
 
 /// Sleeps for at least `ms` real milliseconds using 1 ms kernel timer ticks while yielding CPU.
 pub fn sleep_ms(ms: u64) {

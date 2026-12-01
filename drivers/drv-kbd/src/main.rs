@@ -1346,6 +1346,9 @@ fn emit_hid_usage(usage: u8, mods: u8, queue: &mut KeyQueue) {
             0x06 => queue.push(KeyCode::CtrlC, 0), // C
             0x11 => queue.push(KeyCode::CtrlN, 0), // N
             0x09 => queue.push(KeyCode::CtrlF, 0), // F
+            0x19 => queue.push(KeyCode::CtrlV, 0), // V
+            0x1B => queue.push(KeyCode::CtrlX, 0), // X
+            0x04 => queue.push(KeyCode::CtrlA, 0), // A
             _ => {}
         }
         return;

@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.0-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.1-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -16,7 +16,7 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 
 | Etap | Nazwa | Status | Kluczowy cel |
 | :--- | :--- | :--- | :--- |
-| **TBA-0** | Naprawa klawiatury (`bug-no3`) & Myszka USB HID | W toku *(mysz w QEMU zweryfikowana, `v0.7.0-rc.3`; HW niezweryfikowany)* | Działająca klawiatura USB na fizycznym RPi 3B (`drv-kbd` / DWC2) + pełna obsługa myszki (kursor, klikanie, scroll, drag) |
+| **TBA-0** | Naprawa klawiatury (`bug-no3`) & Myszka USB HID | W toku *(mysz w QEMU + w aplikacjach, `v0.7.1-rc.3`; HW niezweryfikowany)* | Działająca klawiatura USB na fizycznym RPi 3B (`drv-kbd` / DWC2) + pełna obsługa myszki (kursor, klikanie, scroll, drag) |
 | **TBA-1** | Boot Logo, Wybór Rozdzielczości, Pulpit, Stały Topbar z menu aplikacji, Dock Start, Ubuntu & Zasilanie | Wdrożony *(QEMU zweryfikowany)* | **Boot logo** podczas startu, **wybór rozdzielczości**, czcionka proporcjonalna inspirowana **Ubuntu**, Pulpit (zegar+data), **stały Topbar** (po **lewej**: `★` z Reset/Wyłącz + menu kontekstowe otwartej aplikacji; po **prawej**: czas/data, bateria, Wi-Fi/Ethernet `<..>`, Bluetooth; brak `CYBERDECK`), Dock LD róg bliżej krawędzi (`3×3` z nazwą `Start` + przypięte), okienko Start na środku, tryb 1 aplikacji ukrywający Dock (z Topbarem), liczniki `.hsapp`/`.dkex` w `Sys Info`, blur, animacje i kolorowe ikony z głębią |
 | **TBA-2** | DWM & Renderowanie GPU (`V3D`) | Planowany | Desktop Window Manager (`dwm`) z akceleracją sprzętową VideoCore IV (`drv-v3d`), sprzętowym blurem, kursorem, kompozycją i animacjami 60 FPS (z fallbackiem CPU pod QEMU) |
 | **TBA-3** | Framework **Neutron** (z **CSS-podobnym** stylowaniem UI) | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (`libneutron.dylib`), w tym projektowanie wyglądu zbliżone do stron WWW (**CSS** layout/kolory/blur/animacje) |
@@ -49,7 +49,11 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
   - ✅ Mysz HID Boot Protocol oraz wskaźniki Report Protocol (parser HID Report Descriptor `delta_abi::hid`, osie względne i bezwzględne, Report ID, kółko) + `MSG_KBD_POINTER = 0x602` / `PointerPacket`.
   - ✅ Programowy kursor w kompozytorze (save-under), klik w Topbar / dropdown / nakładki, przekazywanie `KeyCode::PointerClick = 19` i `KeyCode::Scroll = 20` do aplikacji (`DesktopClient::poll_event`), klikalny Dock i okno Start w Launcherze (PPM = przypnij).
   - ✅ QEMU: `-device usb-tablet` w `delta.sh`, `run-gui.sh`, `test-rc1.sh` + test E2E (kursor widoczny, klik otwiera Start).
-  - ⏳ **Pozostało:** weryfikacja klawiatury i myszy na fizycznym RPi 3B (LAN9514 + split transactions); przeciąganie (`drag`) i hover — wymaga zdarzeń ruchu/puszczenia przycisku (`PointerMove`/`PointerUp`) w `svc.desktop`; obsługa myszy w `Setup`, `Terminal` i `Apps.hsapp` (na razie tylko kółko jako `Up`/`Down`); prawdziwy hot-plug drugiego urządzenia przez endpoint statusu huba zamiast resetu rdzenia; ekran diagnostyczny HID na HDMI; częściowy `present` (dirty-rect) zamiast pełnej klatki przy ruchu kursora (docelowo DWM w TBA-2).
+- **Postęp `v0.7.1-rc.3` (`2026-12-01`, poprawka `PATCH`):**
+  - ✅ Mysz w aplikacjach: `Setup` (karty języka, pola zegara/daty z `-`/`+`, przyciski Wstecz/Dalej), `Terminal` (PPM = wklej, kółko = historia), `Apps.hsapp` (przyciski Sys Info, linie + pasek narzędzi Notatek, lista/przyciski Plików, karty Media/Gier, klawiatura ekranowa Kalkulatora, suwaki i `<`/`>` w Ustawieniach), `Hello` (klik = powrót).
+  - ✅ **Schowek systemowy** w kompozytorze (`MSG_DESKTOP_CLIP_SET = 0x70B` / `MSG_DESKTOP_CLIP_GET = 0x70C`, do `CLIPBOARD_MAX = 1024` B, porcje po 64 B), `KeyCode::CtrlV = 21`, `CtrlX = 22`, `CtrlA = 23`; Notatki (zaznacz wszystko / linię kliknięciem, wytnij, kopiuj, wklej), Kalkulator (kopiuj wynik, wklej), Pliki (kopiuj ścieżkę), Terminal (wklej, kopiuj prompt / ostatni wynik).
+  - ✅ **Blur w aplikacjach** regulowany suwakiem w Ustawieniach (`os.cfg` `blur=0..8`, domyślnie `4`, `0` = wyłączony): `Canvas::frost_box` + `DesktopClient::set_frost`, tapeta `draw_wallpaper` pod panelami, Topbar/Dock/Start/okna kompozytora używają tej samej siły; box blur przepisany na przesuwne okno O(1)/piksel.
+  - ⏳ **Pozostało:** weryfikacja klawiatury i myszy na fizycznym RPi 3B (LAN9514 + split transactions); przeciąganie (`drag`, np. suwaków i zaznaczania tekstu) i hover — wymaga zdarzeń ruchu/puszczenia przycisku (`PointerMove`/`PointerUp`) w `svc.desktop`; kursor tekstowy i zaznaczanie znak po znaku w Notatkach; prawdziwy hot-plug drugiego urządzenia przez endpoint statusu huba zamiast resetu rdzenia; ekran diagnostyczny HID na HDMI; częściowy `present` (dirty-rect) zamiast pełnej klatki przy ruchu kursora (docelowo DWM w TBA-2).
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 

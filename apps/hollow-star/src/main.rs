@@ -4,25 +4,37 @@
 
 //! Hollow Star OS+ Core Utilities Suite (`/system/apps/Apps.hsapp/exec`).
 //!
-//! Renders inside the compositor-provided `640x452` `Shm` canvas via `libdelta_ui`:
+//! Renders inside the compositor-provided `Shm` canvas via `libdelta_ui`:
 //! `arg = 0` Sys Info | `1` Markdown Notes | `2` File Explorer |
 //! `3` Media Player RT | `4` Calculator | `5` Games | `6` Settings.
+//!
+//! Every screen is fully usable with the mouse (`DesktopClient::poll_event`): clicks are mapped to
+//! the same actions as the keyboard. Panels are frosted-glass over the starfield wallpaper with the
+//! blur strength from **Settings -> Blur** (`os.cfg` `blur=`); Notes / Calc / Files use the system
+//! clipboard (`Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+A`).
 
 mod calc;
 mod games;
 
 use games::{GameId, GameState, Key as GameKey};
 use libdelta_ui::delta_abi::{
-    AudioPacket, FbPacket, IpcMessage, KeyCode, MSG_AUDIO_PLAY_TONE, MSG_FB_GET_INFO, SVC_AUDIO,
-    SVC_FB, SVC_VFS, SysCaps, VfsPartitionStat, pack_msg, unpack_msg,
+    AudioPacket, CLIPBOARD_MAX, FbPacket, IpcMessage, KeyCode, MSG_AUDIO_PLAY_TONE,
+    MSG_FB_GET_INFO, SVC_AUDIO, SVC_FB, SVC_VFS, SysCaps, VfsPartitionStat, pack_msg, pointer_btn,
+    unpack_msg,
 };
 use libdelta_ui::gfx::{
-    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BAR_H, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN,
-    PANEL, PANEL_ALT, TEXT,
+    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL,
+    PANEL_ALT, TEXT,
 };
 use libdelta_ui::{
-    ArcSharpStyle, BufWriter, DISPLAY_MODES, DesktopClient, Lang, OsConfig, tr, wireless_enabled,
+    ArcSharpStyle, BLUR_MAX, BufWriter, DISPLAY_MODES, DesktopClient, InputEvent, Lang, OsConfig,
+    Rect, Slider, app_origin, draw_wallpaper, to_app_local, tr, wireless_enabled,
 };
+
+const SETTINGS_ROWS: usize = 6;
+const SET_ROW_Y: i32 = 70;
+const SET_ROW_STEP: i32 = 54;
+const SET_ROW_H: i32 = 46;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AppMode {
@@ -70,6 +82,8 @@ struct AppState {
     note_filter: [u8; 24],
     note_filter_len: usize,
     note_find_active: bool,
+    /// Selected byte range in `note_buf` (`Ctrl+A`, click on a line) for copy / cut / replace.
+    note_sel: Option<(usize, usize)>,
     // Files
     file_dir: [u8; 64],
     file_dir_len: usize,
@@ -119,6 +133,7 @@ impl AppState {
             note_filter: [0; 24],
             note_filter_len: 0,
             note_find_active: false,
+            note_sel: None,
             file_dir: [0; 64],
             file_dir_len: 1,
             file_sel: 0,
@@ -152,6 +167,7 @@ impl AppState {
     fn load_note(&mut self, path: &'static str) {
         self.note_path = path;
         self.note_len = 0;
+        self.note_sel = None;
         if let Ok(n) = libdelta::vfs_read_file(self.vfs, path, &mut self.note_buf) {
             self.note_len = n;
         }
@@ -204,6 +220,7 @@ fn delta_main() -> usize {
     cfg.load_from_vfs(vfs);
 
     let mut app = AppState::new(vfs, fb_port, audio, caps, cfg, desktop.launch_arg);
+    desktop.set_frost(app.cfg.blur);
     register_mode_menus(&desktop, app.mode, app.cfg.lang);
     let mut dirty = true;
 
@@ -232,9 +249,38 @@ fn delta_main() -> usize {
             dirty = false;
         }
 
-        let Some((key, ch)) = desktop.poll_key() else {
-            libdelta_ui::sleep_ms(if app.in_gameplay { 24 } else { 16 });
-            continue;
+        let (key, ch) = match desktop.poll_event() {
+            None => {
+                libdelta_ui::sleep_ms(if app.in_gameplay { 24 } else { 16 });
+                continue;
+            }
+            Some(InputEvent::Key(k, c)) => (k, c),
+            Some(InputEvent::Scroll(d)) => {
+                if d > 0 {
+                    (KeyCode::Up, 0)
+                } else {
+                    (KeyCode::Down, 0)
+                }
+            }
+            Some(InputEvent::Click { x, y, buttons }) => {
+                let (lx, ly) = to_app_local(desktop.canvas.width, desktop.canvas.height, x, y);
+                match click_to_action(&mut app, lx, ly, buttons) {
+                    ClickOutcome::None => continue,
+                    ClickOutcome::Redraw => {
+                        dirty = true;
+                        continue;
+                    }
+                    ClickOutcome::Setting(sel) => {
+                        apply_setting_change(&mut app, &mut desktop, sel);
+                        dirty = true;
+                        continue;
+                    }
+                    ClickOutcome::Key(k, c) => {
+                        dirty = true;
+                        (k, c)
+                    }
+                }
+            }
         };
 
         if app.in_gameplay {
@@ -353,6 +399,32 @@ fn delta_main() -> usize {
                     }
                     AppMode::SysInfo => {}
                 },
+                4..=7 if app.mode == AppMode::Notes => {
+                    let k = [
+                        KeyCode::CtrlX,
+                        KeyCode::CtrlC,
+                        KeyCode::CtrlV,
+                        KeyCode::CtrlA,
+                    ][usize::from(ch - 4)];
+                    notes_clipboard(&mut app, &desktop, k);
+                    dirty = true;
+                }
+                4 | 5 if app.mode == AppMode::Calc => {
+                    calc_clipboard(
+                        &mut app,
+                        &desktop,
+                        if ch == 4 {
+                            KeyCode::CtrlC
+                        } else {
+                            KeyCode::CtrlV
+                        },
+                    );
+                    dirty = true;
+                }
+                4 if app.mode == AppMode::Files => {
+                    files_copy_path(&mut app, &desktop);
+                    dirty = true;
+                }
                 3 => match app.mode {
                     AppMode::Notes => {
                         app.note_find_active = !app.note_find_active;
@@ -420,12 +492,16 @@ fn delta_main() -> usize {
                         app.note_find_active = !app.note_find_active;
                         dirty = true;
                     }
+                    KeyCode::CtrlA | KeyCode::CtrlC | KeyCode::CtrlX | KeyCode::CtrlV => {
+                        notes_clipboard(&mut app, &desktop, key);
+                        dirty = true;
+                    }
                     KeyCode::Backspace => {
                         if app.note_find_active {
                             if app.note_filter_len > 0 {
                                 app.note_filter_len -= 1;
                             }
-                        } else if app.note_len > 0 {
+                        } else if !notes_delete_selection(&mut app) && app.note_len > 0 {
                             app.note_len -= 1;
                         }
                         dirty = true;
@@ -433,9 +509,8 @@ fn delta_main() -> usize {
                     KeyCode::Enter => {
                         if app.note_find_active {
                             app.note_find_active = false;
-                        } else if app.note_len < app.note_buf.len() {
-                            app.note_buf[app.note_len] = b'\n';
-                            app.note_len += 1;
+                        } else {
+                            notes_insert(&mut app, b"\n");
                         }
                         dirty = true;
                     }
@@ -445,9 +520,8 @@ fn delta_main() -> usize {
                                 app.note_filter[app.note_filter_len] = ch;
                                 app.note_filter_len += 1;
                             }
-                        } else if app.note_len < app.note_buf.len() {
-                            app.note_buf[app.note_len] = ch;
-                            app.note_len += 1;
+                        } else {
+                            notes_insert(&mut app, &[ch]);
                         }
                         dirty = true;
                     }
@@ -479,6 +553,10 @@ fn delta_main() -> usize {
                 }
                 KeyCode::Char if ch == b'e' || ch == b'E' => {
                     let _ = libdelta::vfs_expand_user(app.vfs, 0);
+                    dirty = true;
+                }
+                KeyCode::CtrlC => {
+                    files_copy_path(&mut app, &desktop);
                     dirty = true;
                 }
                 _ => {}
@@ -550,6 +628,10 @@ fn delta_main() -> usize {
                     app.calc_res_len = 0;
                     dirty = true;
                 }
+                KeyCode::CtrlC | KeyCode::CtrlV | KeyCode::CtrlX => {
+                    calc_clipboard(&mut app, &desktop, key);
+                    dirty = true;
+                }
                 KeyCode::Char if (0x20..=0x7E).contains(&ch) => {
                     if app.calc_len < app.calc_expr.len() {
                         app.calc_expr[app.calc_len] = ch;
@@ -596,37 +678,23 @@ fn delta_main() -> usize {
                     return 0;
                 }
                 KeyCode::Up => {
-                    app.settings_sel = (app.settings_sel + 4) % 5;
+                    app.settings_sel = (app.settings_sel + SETTINGS_ROWS - 1) % SETTINGS_ROWS;
                     dirty = true;
                 }
                 KeyCode::Down | KeyCode::Tab => {
-                    app.settings_sel = (app.settings_sel + 1) % 5;
+                    app.settings_sel = (app.settings_sel + 1) % SETTINGS_ROWS;
                     dirty = true;
                 }
                 KeyCode::Left => {
                     adjust_setting(&mut app.cfg, app.settings_sel, -1);
-                    app.cfg.save_to_vfs(app.vfs);
-                    if app.settings_sel == 0 {
-                        register_mode_menus(&desktop, app.mode, app.cfg.lang);
-                    }
-                    if app.settings_sel == 4 {
-                        let _ = desktop
-                            .set_resolution(u32::from(app.cfg.res_w), u32::from(app.cfg.res_h));
-                    }
-                    desktop.notify_config_updated();
+                    let sel = app.settings_sel;
+                    apply_setting_change(&mut app, &mut desktop, sel);
                     dirty = true;
                 }
                 KeyCode::Right | KeyCode::Enter => {
                     adjust_setting(&mut app.cfg, app.settings_sel, 1);
-                    app.cfg.save_to_vfs(app.vfs);
-                    if app.settings_sel == 0 {
-                        register_mode_menus(&desktop, app.mode, app.cfg.lang);
-                    }
-                    if app.settings_sel == 4 {
-                        let _ = desktop
-                            .set_resolution(u32::from(app.cfg.res_w), u32::from(app.cfg.res_h));
-                    }
-                    desktop.notify_config_updated();
+                    let sel = app.settings_sel;
+                    apply_setting_change(&mut app, &mut desktop, sel);
                     dirty = true;
                 }
                 KeyCode::Char if ch == b'r' || ch == b'R' => {
@@ -661,6 +729,10 @@ fn adjust_setting(cfg: &mut OsConfig, sel: usize, delta: i32) {
             let b = i32::from(cfg.brightness) + delta * 10;
             cfg.brightness = b.clamp(30, 100) as u8;
         }
+        5 => {
+            let b = i32::from(cfg.blur) + delta;
+            cfg.blur = b.clamp(0, i32::from(BLUR_MAX)) as u8;
+        }
         _ => {
             let cur = DISPLAY_MODES
                 .iter()
@@ -675,11 +747,29 @@ fn adjust_setting(cfg: &mut OsConfig, sel: usize, delta: i32) {
     }
 }
 
+/// Persists a changed setting row and applies its side effects (menus, resolution, blur, compositor).
+fn apply_setting_change(app: &mut AppState, desktop: &mut DesktopClient, sel: usize) {
+    app.settings_sel = sel;
+    app.cfg.save_to_vfs(app.vfs);
+    match sel {
+        0 => register_mode_menus(desktop, app.mode, app.cfg.lang),
+        4 => {
+            let _ = desktop.set_resolution(u32::from(app.cfg.res_w), u32::from(app.cfg.res_h));
+        }
+        5 => desktop.set_frost(app.cfg.blur),
+        _ => {}
+    }
+    desktop.notify_config_updated();
+}
+
 fn render_app(c: &mut Canvas, app: &AppState) {
-    c.set_origin(0, 0);
-    c.clear(BG);
-    let ox = ((c.width as i32) - 640) / 2;
-    let oy = BAR_H as i32 + ((c.height as i32 - BAR_H as i32 - 446).max(0)) / 2;
+    if app.in_gameplay {
+        c.set_origin(0, 0);
+        c.clear(BG);
+    } else {
+        draw_wallpaper(c);
+    }
+    let (ox, oy) = app_origin(c.width, c.height);
     c.set_origin(ox, oy);
 
     if app.in_gameplay {
@@ -706,13 +796,14 @@ fn render_app(c: &mut Canvas, app: &AppState) {
 }
 
 fn draw_app_header(c: &mut Canvas, title: &str, hint: &str) {
-    c.draw_arc_box(
+    c.frost_box(
         16,
         10,
         (APP_W - 32) as i32,
         40,
         ArcSharpStyle::cyberdeck_card(),
         PANEL,
+        205,
         ACCENT_YELLOW,
         ACCENT_AMBER,
     );
@@ -720,13 +811,53 @@ fn draw_app_header(c: &mut Canvas, title: &str, hint: &str) {
     c.draw_text_right((APP_W - 28) as i32, 23, hint, MUTED);
 }
 
+/// Translucent frosted content panel (solid when blur is `0`).
+fn panel(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, tint: u32, border: u32) {
+    let alpha = if tint == BG { 220 } else { 190 };
+    c.frost_box(
+        x,
+        y,
+        w,
+        h,
+        ArcSharpStyle::pda_tile(),
+        tint,
+        alpha,
+        border,
+        border,
+    );
+}
+
+/// Small clickable text button (same geometry is used for hit-testing).
+fn draw_button(c: &mut Canvas, r: Rect, label: &str, hot: bool) {
+    c.draw_arc_box(
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        ArcSharpStyle::pda_tile(),
+        if hot { PANEL_ALT } else { PANEL },
+        if hot { ACCENT_YELLOW } else { BORDER },
+        if hot { ACCENT_AMBER } else { BORDER },
+    );
+    c.draw_text_centered(
+        r.x + r.w / 2,
+        r.y + (r.h - 14) / 2,
+        label,
+        if hot { ACCENT } else { TEXT },
+        1,
+    );
+}
+
+const SYS_BTN_DESKTOP: Rect = Rect::new(34, 392, 150, 28);
+const SYS_BTN_REFRESH: Rect = Rect::new(196, 392, 150, 28);
+
 fn render_sysinfo(c: &mut Canvas, app: &AppState, lang: Lang) {
     draw_app_header(
         c,
         tr(lang, "System Info & Telemetry", "Informacje o Systemie"),
         "[R] Refresh  [F2] Menu  [Esc] Desktop",
     );
-    c.draw_box(16, 62, (APP_W - 32) as i32, 370, PANEL, BORDER);
+    panel(c, 16, 62, (APP_W - 32) as i32, 370, PANEL, BORDER);
 
     c.draw_text(34, 76, app.caps.board_name_str(), ACCENT);
 
@@ -824,7 +955,18 @@ fn render_sysinfo(c: &mut Canvas, app: &AppState, lang: Lang) {
         "Mach/OSX: /system/Library/Extensions (*.dkex) + /system/lib/*.dylib",
         CYAN,
     );
-    c.draw_text(34, 396, "[Esc / Enter] Desktop", MUTED);
+    draw_button(
+        c,
+        SYS_BTN_DESKTOP,
+        tr(lang, "Desktop [Esc]", "Pulpit [Esc]"),
+        false,
+    );
+    draw_button(
+        c,
+        SYS_BTN_REFRESH,
+        tr(lang, "Refresh [R]", "Odswiez [R]"),
+        false,
+    );
 }
 
 fn render_notes(c: &mut Canvas, app: &AppState, lang: Lang) {
@@ -833,7 +975,7 @@ fn render_notes(c: &mut Canvas, app: &AppState, lang: Lang) {
         tr(lang, "Markdown Notes", "Notatki Markdown"),
         "[Ctrl+S] Save  [Ctrl+N] New  [Ctrl+F] Find  [Esc]",
     );
-    c.draw_box(16, 62, (APP_W - 32) as i32, 344, BG, BORDER);
+    panel(c, 16, 62, (APP_W - 32) as i32, 344, BG, BORDER);
 
     c.draw_text(28, 72, app.note_path, CYAN);
     if !app.note_status.is_empty() {
@@ -847,13 +989,19 @@ fn render_notes(c: &mut Canvas, app: &AppState, lang: Lang) {
         c.draw_text(78, 99, q, TEXT);
     }
 
-    let text = core::str::from_utf8(&app.note_buf[..app.note_len]).unwrap_or("");
     let filter = core::str::from_utf8(&app.note_filter[..app.note_filter_len]).unwrap_or("");
-    let mut y = if app.note_find_active { 126 } else { 100 };
+    let mut y = notes_first_line_y(app);
 
-    for line in text.lines() {
-        if y > 382 {
+    for (start, end) in note_line_ranges(&app.note_buf[..app.note_len]) {
+        if y > NOTES_LAST_Y {
             break;
+        }
+        let line = core::str::from_utf8(&app.note_buf[start..end]).unwrap_or("");
+        if let Some((s0, s1)) = app.note_sel
+            && start < s1
+            && s0 <= end
+        {
+            c.fill_rect(24, y - 2, (APP_W - 48) as i32, 19, 0x0035_4A6E);
         }
         let color = if !filter.is_empty() && line.contains(filter) {
             OK_GREEN
@@ -865,19 +1013,117 @@ fn render_notes(c: &mut Canvas, app: &AppState, lang: Lang) {
             TEXT
         };
         c.draw_text(28, y, line, color);
-        y += 20;
+        y += NOTES_LINE_H;
     }
 
-    c.draw_text(
-        20,
-        418,
-        tr(
-            lang,
-            "Type ASCII text directly | Ctrl+S writes DeltaFS WAL journal",
-            "Pisz tekst bezpośrednio | Ctrl+S zapisuje dziennik DeltaFS",
-        ),
-        MUTED,
-    );
+    for (i, (label, _)) in notes_toolbar(lang).iter().enumerate() {
+        draw_button(c, notes_toolbar_rect(i), label, false);
+    }
+}
+
+const NOTES_LINE_H: i32 = 20;
+const NOTES_LAST_Y: i32 = 382;
+
+fn notes_first_line_y(app: &AppState) -> i32 {
+    if app.note_find_active { 126 } else { 100 }
+}
+
+/// Byte ranges `[start, end)` of each `\n`-separated line (a trailing empty line is included).
+fn note_line_ranges(buf: &[u8]) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut start = 0usize;
+    let mut done = false;
+    core::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        match buf[start..].iter().position(|&b| b == b'\n') {
+            Some(rel) => {
+                let r = (start, start + rel);
+                start += rel + 1;
+                Some(r)
+            }
+            None => {
+                done = true;
+                Some((start, buf.len()))
+            }
+        }
+    })
+}
+
+fn notes_toolbar(lang: Lang) -> [(&'static str, KeyCode); 7] {
+    [
+        (tr(lang, "Save", "Zapisz"), KeyCode::CtrlS),
+        (tr(lang, "New", "Nowa"), KeyCode::CtrlN),
+        (tr(lang, "Find", "Szukaj"), KeyCode::CtrlF),
+        (tr(lang, "Cut", "Wytnij"), KeyCode::CtrlX),
+        (tr(lang, "Copy", "Kopiuj"), KeyCode::CtrlC),
+        (tr(lang, "Paste", "Wklej"), KeyCode::CtrlV),
+        (tr(lang, "All", "Wszystko"), KeyCode::CtrlA),
+    ]
+}
+
+fn notes_toolbar_rect(i: usize) -> Rect {
+    Rect::new(16 + (i as i32) * 87, 412, 82, 26)
+}
+
+/// Inserts `data` at the end of the note, replacing the current selection if any.
+fn notes_insert(app: &mut AppState, data: &[u8]) {
+    notes_delete_selection(app);
+    let room = app.note_buf.len() - app.note_len;
+    let n = data.len().min(room);
+    app.note_buf[app.note_len..app.note_len + n].copy_from_slice(&data[..n]);
+    app.note_len += n;
+}
+
+/// Removes the selected range; returns `true` if a selection existed.
+fn notes_delete_selection(app: &mut AppState) -> bool {
+    let Some((s0, s1)) = app.note_sel.take() else {
+        return false;
+    };
+    let s1 = s1.min(app.note_len);
+    let s0 = s0.min(s1);
+    app.note_buf.copy_within(s1..app.note_len, s0);
+    app.note_len -= s1 - s0;
+    true
+}
+
+fn notes_clipboard(app: &mut AppState, desktop: &DesktopClient, key: KeyCode) {
+    let lang = app.cfg.lang;
+    match key {
+        KeyCode::CtrlA => {
+            app.note_sel = Some((0, app.note_len));
+            app.note_status = tr(lang, "All selected", "Zaznaczono wszystko");
+        }
+        KeyCode::CtrlC => {
+            let (s0, s1) = app.note_sel.unwrap_or((0, app.note_len));
+            desktop.clipboard_set(&app.note_buf[s0.min(s1)..s1.min(app.note_len)]);
+            app.note_status = tr(lang, "Copied", "Skopiowano");
+        }
+        KeyCode::CtrlX => {
+            if let Some((s0, s1)) = app.note_sel {
+                desktop.clipboard_set(&app.note_buf[s0.min(s1)..s1.min(app.note_len)]);
+                notes_delete_selection(app);
+                app.note_status = tr(lang, "Cut", "Wycieto");
+            } else {
+                app.note_status = tr(lang, "Select text first", "Najpierw zaznacz tekst");
+            }
+        }
+        KeyCode::CtrlV => {
+            let mut clip = [0u8; CLIPBOARD_MAX];
+            let n = desktop.clipboard_get(&mut clip);
+            let mut clean = [0u8; CLIPBOARD_MAX];
+            let mut m = 0usize;
+            for &b in &clip[..n] {
+                if b == b'\n' || (0x20..=0x7E).contains(&b) {
+                    clean[m] = b;
+                    m += 1;
+                }
+            }
+            notes_insert(app, &clean[..m]);
+            app.note_status = tr(lang, "Pasted", "Wklejono");
+        }
+        _ => {}
+    }
 }
 
 fn render_files(c: &mut Canvas, app: &AppState, lang: Lang) {
@@ -892,9 +1138,16 @@ fn render_files(c: &mut Canvas, app: &AppState, lang: Lang) {
     );
     let dir = core::str::from_utf8(&app.file_dir[..app.file_dir_len]).unwrap_or("/");
     c.draw_text(20, 58, dir, CYAN);
+    draw_button(c, FILES_BTN_UP, tr(lang, "Up ..", "W gore .."), false);
+    draw_button(
+        c,
+        FILES_BTN_COPY,
+        tr(lang, "Copy path", "Kopiuj sciezke"),
+        false,
+    );
 
-    c.draw_box(16, 80, 290, 354, PANEL, BORDER);
-    c.draw_box(316, 80, (APP_W - 332) as i32, 354, BG, BORDER);
+    panel(c, 16, 80, 290, 354, PANEL, BORDER);
+    panel(c, 316, 80, (APP_W - 332) as i32, 354, BG, BORDER);
 
     let mut listing_buf = [0u8; 1024];
     let n = libdelta::vfs_readdir(app.vfs, dir, &mut listing_buf).unwrap_or(0);
@@ -923,6 +1176,32 @@ fn render_files(c: &mut Canvas, app: &AppState, lang: Lang) {
         c.draw_mono_text(330, py, pline, MUTED);
         py += 16;
     }
+}
+
+const FILES_BTN_UP: Rect = Rect::new(330, 54, 100, 22);
+const FILES_BTN_COPY: Rect = Rect::new(438, 54, 186, 22);
+const FILES_ROW_Y: i32 = 92;
+const FILES_ROW_H: i32 = 22;
+
+/// Copies the full path of the selected Files entry to the clipboard.
+fn files_copy_path(app: &mut AppState, desktop: &DesktopClient) {
+    let dir = core::str::from_utf8(&app.file_dir[..app.file_dir_len]).unwrap_or("/");
+    let mut listing_buf = [0u8; 1024];
+    let n = libdelta::vfs_readdir(app.vfs, dir, &mut listing_buf).unwrap_or(0);
+    let listing = core::str::from_utf8(&listing_buf[..n]).unwrap_or("");
+    let name = listing
+        .lines()
+        .nth(app.file_sel)
+        .and_then(|l| l.split_whitespace().next())
+        .unwrap_or("");
+    let mut path = [0u8; 160];
+    let mut w = BufWriter::new(&mut path);
+    w.str(dir);
+    if !dir.ends_with('/') {
+        w.str("/");
+    }
+    w.str(name);
+    desktop.clipboard_set(w.as_bytes());
 }
 
 fn activate_file_entry(app: &mut AppState) {
@@ -1011,7 +1290,8 @@ fn render_media(c: &mut Canvas, app: &AppState, lang: Lang) {
     let mut y = 78;
     for (idx, (name, sub)) in tracks.iter().enumerate() {
         let sel = idx == app.media_track;
-        c.draw_box(
+        panel(
+            c,
             24,
             y,
             (APP_W - 48) as i32,
@@ -1072,50 +1352,114 @@ fn render_calc(c: &mut Canvas, app: &AppState, lang: Lang) {
         tr(lang, "Scientific Calculator", "Kalkulator Naukowy"),
         "[Type expr] [Tab] Dec/Frac [C] Clear [Esc]",
     );
-    c.draw_box(32, 76, (APP_W - 64) as i32, 86, PANEL, BORDER);
+    panel(c, 32, 64, (APP_W - 64) as i32, 86, PANEL, BORDER);
     let expr = core::str::from_utf8(&app.calc_expr[..app.calc_len]).unwrap_or("");
-    c.draw_mono_text(48, 92, expr, CYAN);
+    c.draw_mono_text(48, 78, expr, CYAN);
 
     let res = core::str::from_utf8(&app.calc_res[..app.calc_res_len]).unwrap_or("");
-    c.draw_text_scaled(48, 124, "= ", MUTED, 1);
-    c.draw_text_scaled(72, 120, res, ACCENT, 2);
+    c.draw_text_scaled(48, 112, "= ", MUTED, 1);
+    c.draw_text_scaled(72, 108, res, ACCENT, 2);
 
-    c.draw_box(32, 184, (APP_W - 64) as i32, 230, BG, BORDER);
+    panel(c, 32, 160, (APP_W - 64) as i32, 278, BG, BORDER);
+    for (i, &(label, _)) in CALC_KEYS.iter().enumerate() {
+        let r = calc_key_rect(i);
+        let op = !label.as_bytes()[0].is_ascii_digit() && label != ".";
+        c.draw_arc_box(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            ArcSharpStyle::pda_tile(),
+            if op { PANEL_ALT } else { PANEL },
+            if label == "=" { ACCENT_YELLOW } else { BORDER },
+            if label == "=" { ACCENT_AMBER } else { BORDER },
+        );
+        c.draw_text_centered(
+            r.x + r.w / 2,
+            r.y + (r.h - 14) / 2,
+            label,
+            if label == "=" {
+                ACCENT
+            } else if op {
+                CYAN
+            } else {
+                TEXT
+            },
+            1,
+        );
+    }
     c.draw_text(
-        52,
-        206,
-        tr(lang, "Supported operators:", "Obsługiwane operatory:"),
-        TEXT,
-    );
-    c.draw_mono_text(52, 238, "+   -   *   /   ^   ( )   sqrt(x)", OK_GREEN);
-    c.draw_text(
-        52,
-        282,
+        48,
+        136,
         if app.calc_fraction {
             tr(
                 lang,
-                "Display Mode: Exact Rational Fraction (a/b)",
-                "Tryb: Ułamek zwykły (a/b)",
+                "Mode: Fraction (a/b)  [Tab]",
+                "Tryb: Ułamek (a/b)  [Tab]",
             )
         } else {
-            tr(
-                lang,
-                "Display Mode: Fixed-Point Decimal",
-                "Tryb: Dziesiętny",
-            )
+            tr(lang, "Mode: Decimal  [Tab]", "Tryb: Dziesiętny  [Tab]")
         },
-        ACCENT,
-    );
-    c.draw_text(
-        52,
-        326,
-        tr(
-            lang,
-            "Type directly with keyboard or press [Tab] to toggle Fraction",
-            "Wpisuj z klawiatury lub naciśnij [Tab] dla ułamków",
-        ),
         MUTED,
     );
+}
+
+/// On-screen calculator keypad: `(label, synthesized key)`; `0` char means a special key.
+const CALC_KEYS: [(&str, (KeyCode, u8)); 24] = [
+    ("7", (KeyCode::Char, b'7')),
+    ("8", (KeyCode::Char, b'8')),
+    ("9", (KeyCode::Char, b'9')),
+    ("/", (KeyCode::Char, b'/')),
+    ("(", (KeyCode::Char, b'(')),
+    ("C", (KeyCode::Char, b'c')),
+    ("4", (KeyCode::Char, b'4')),
+    ("5", (KeyCode::Char, b'5')),
+    ("6", (KeyCode::Char, b'6')),
+    ("*", (KeyCode::Char, b'*')),
+    (")", (KeyCode::Char, b')')),
+    ("<-", (KeyCode::Backspace, 0)),
+    ("1", (KeyCode::Char, b'1')),
+    ("2", (KeyCode::Char, b'2')),
+    ("3", (KeyCode::Char, b'3')),
+    ("-", (KeyCode::Char, b'-')),
+    ("^", (KeyCode::Char, b'^')),
+    ("sqrt", (KeyCode::None, 1)),
+    ("0", (KeyCode::Char, b'0')),
+    (".", (KeyCode::Char, b'.')),
+    ("=", (KeyCode::Enter, 0)),
+    ("+", (KeyCode::Char, b'+')),
+    ("a/b", (KeyCode::Tab, 0)),
+    ("Copy", (KeyCode::CtrlC, 0)),
+];
+
+fn calc_key_rect(i: usize) -> Rect {
+    let col = (i % 6) as i32;
+    let row = (i / 6) as i32;
+    Rect::new(44 + col * 94, 172 + row * 66, 86, 56)
+}
+
+/// Copies the result (`Ctrl+C`), cuts the expression (`Ctrl+X`) or pastes into it (`Ctrl+V`).
+fn calc_clipboard(app: &mut AppState, desktop: &DesktopClient, key: KeyCode) {
+    match key {
+        KeyCode::CtrlC => desktop.clipboard_set(&app.calc_res[..app.calc_res_len]),
+        KeyCode::CtrlX => {
+            desktop.clipboard_set(&app.calc_expr[..app.calc_len]);
+            app.calc_len = 0;
+            app.eval_calc();
+        }
+        KeyCode::CtrlV => {
+            let mut clip = [0u8; 64];
+            let n = desktop.clipboard_get(&mut clip);
+            for &b in &clip[..n] {
+                if (0x21..=0x7E).contains(&b) && app.calc_len < app.calc_expr.len() {
+                    app.calc_expr[app.calc_len] = b;
+                    app.calc_len += 1;
+                }
+            }
+            app.eval_calc();
+        }
+        _ => {}
+    }
 }
 
 fn render_games_menu(c: &mut Canvas, app: &AppState, lang: Lang) {
@@ -1136,7 +1480,8 @@ fn render_games_menu(c: &mut Canvas, app: &AppState, lang: Lang) {
     let mut y = 84;
     for (idx, (title, hs)) in games.iter().enumerate() {
         let sel = idx == app.game_menu_sel;
-        c.draw_box(
+        panel(
+            c,
             36,
             y,
             (APP_W - 72) as i32,
@@ -1154,11 +1499,63 @@ fn render_games_menu(c: &mut Canvas, app: &AppState, lang: Lang) {
     }
 }
 
+/// Settings row kinds: sliders are set directly by click, choices cycle with `<` / `>`.
+fn settings_slider(idx: usize) -> Option<(Slider, u32, u32)> {
+    let y = SET_ROW_Y + (idx as i32) * SET_ROW_STEP + (SET_ROW_H - 14) / 2;
+    match idx {
+        1 => Some((Slider::new(330, y, 200, 10), 0, 10)),
+        3 => Some((Slider::new(330, y, 200, 7), 3, 10)),
+        5 => Some((Slider::new(330, y, 200, u32::from(BLUR_MAX)), 0, 1)),
+        _ => None,
+    }
+}
+
+/// Current slider position (in slider steps) of setting row `idx`.
+fn settings_slider_pos(cfg: &OsConfig, idx: usize) -> u32 {
+    match idx {
+        1 => u32::from(cfg.volume) / 10,
+        3 => (u32::from(cfg.brightness) / 10).saturating_sub(3),
+        5 => u32::from(cfg.blur),
+        _ => 0,
+    }
+}
+
+fn settings_set_slider(cfg: &mut OsConfig, idx: usize, pos: u32) {
+    match idx {
+        1 => cfg.volume = (pos.min(10) * 10) as u8,
+        3 => cfg.brightness = ((pos.min(7) + 3) * 10) as u8,
+        5 => cfg.blur = pos.min(u32::from(BLUR_MAX)) as u8,
+        _ => {}
+    }
+}
+
+fn settings_row_rect(idx: usize) -> Rect {
+    Rect::new(
+        36,
+        SET_ROW_Y + (idx as i32) * SET_ROW_STEP,
+        (APP_W - 72) as i32,
+        SET_ROW_H,
+    )
+}
+
+fn settings_arrow_rects(idx: usize) -> (Rect, Rect) {
+    let r = settings_row_rect(idx);
+    let y = r.y + (SET_ROW_H - 26) / 2;
+    (
+        Rect::new(330, y, 30, 26),
+        Rect::new(r.x + r.w - 44, y, 30, 26),
+    )
+}
+
 fn render_settings(c: &mut Canvas, app: &AppState, lang: Lang) {
     draw_app_header(
         c,
         tr(lang, "System Settings", "Ustawienia Systemu"),
-        "[Up/Down] [Left/Right] Adjust  [R] Re-run Setup  [Esc]",
+        tr(
+            lang,
+            "[Up/Down] [Left/Right] or click  [R] Setup  [Esc]",
+            "[Gora/Dol] [Lewo/Prawo] lub klik  [R] Setup  [Esc]",
+        ),
     );
 
     let mut vol_s = [0u8; 16];
@@ -1177,7 +1574,16 @@ fn render_settings(c: &mut Canvas, app: &AppState, lang: Lang) {
     rw.str("x");
     rw.u32(u32::from(app.cfg.res_h));
 
-    let rows = [
+    let mut bl_s = [0u8; 16];
+    let mut blw = BufWriter::new(&mut bl_s);
+    if app.cfg.blur == 0 {
+        blw.str(tr(lang, "Off", "Wyl."));
+    } else {
+        blw.u32(u32::from(app.cfg.blur));
+        blw.str(" px");
+    }
+
+    let rows: [(&str, &str); SETTINGS_ROWS] = [
         (
             tr(lang, "Language", "Język interfejsu"),
             if app.cfg.lang == Lang::Pl {
@@ -1190,9 +1596,9 @@ fn render_settings(c: &mut Canvas, app: &AppState, lang: Lang) {
         (
             tr(lang, "Audio Route", "Wyjście Audio"),
             if app.cfg.audio_route == 1 {
-                "HDMI Digital"
+                "HDMI"
             } else {
-                "3.5mm Analog Jack"
+                "Jack 3.5mm"
             },
         ),
         (tr(lang, "Screen Brightness", "Jasność Ekranu"), bw.as_str()),
@@ -1200,27 +1606,39 @@ fn render_settings(c: &mut Canvas, app: &AppState, lang: Lang) {
             tr(lang, "Display Resolution", "Rozdzielczość ekranu"),
             rw.as_str(),
         ),
+        (
+            tr(lang, "Blur (Frosted Glass)", "Rozmycie (Blur)"),
+            blw.as_str(),
+        ),
     ];
 
-    let mut y = 76;
     for (idx, (label, val)) in rows.iter().enumerate() {
         let sel = idx == app.settings_sel;
-        c.draw_box(
-            36,
-            y,
-            (APP_W - 72) as i32,
-            52,
+        let r = settings_row_rect(idx);
+        panel(
+            c,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
             PANEL,
             if sel { ACCENT } else { BORDER },
         );
-        c.draw_text(56, y + 17, label, if sel { ACCENT } else { TEXT });
-        c.draw_text_right((APP_W - 56) as i32, y + 17, val, OK_GREEN);
-        y += 62;
+        c.draw_text(56, r.y + 15, label, if sel { ACCENT } else { TEXT });
+        if let Some((slider, _, _)) = settings_slider(idx) {
+            slider.draw(c, settings_slider_pos(&app.cfg, idx), sel);
+            c.draw_text_right(r.x + r.w - 16, r.y + 15, val, OK_GREEN);
+        } else {
+            let (lt, gt) = settings_arrow_rects(idx);
+            draw_button(c, lt, "<", false);
+            draw_button(c, gt, ">", false);
+            c.draw_text_centered((lt.x + lt.w + gt.x) / 2, r.y + 15, val, OK_GREEN, 1);
+        }
     }
 
     c.draw_text(
         36,
-        406,
+        SET_ROW_Y + SETTINGS_ROWS as i32 * SET_ROW_STEP + 6,
         tr(
             lang,
             "Press [R] to reset 1st Setup wizard flag on next Desktop launch.",
@@ -1228,6 +1646,188 @@ fn render_settings(c: &mut Canvas, app: &AppState, lang: Lang) {
         ),
         MUTED,
     );
+}
+
+enum ClickOutcome {
+    None,
+    Redraw,
+    /// Feed a synthesized key through the normal keyboard path.
+    Key(KeyCode, u8),
+    /// Settings row `n` changed via the mouse: persist + apply.
+    Setting(usize),
+}
+
+/// Maps a pointer press at app-local `(x, y)` to the equivalent action of the active screen.
+fn click_to_action(app: &mut AppState, x: i32, y: i32, buttons: u8) -> ClickOutcome {
+    let left = buttons & pointer_btn::LEFT != 0;
+    if app.in_gameplay {
+        return if left {
+            ClickOutcome::Key(KeyCode::Enter, 0)
+        } else {
+            ClickOutcome::Key(KeyCode::Esc, 0)
+        };
+    }
+    if !left {
+        // Right click pastes in text screens, otherwise ignored.
+        return match app.mode {
+            AppMode::Notes | AppMode::Calc => ClickOutcome::Key(KeyCode::CtrlV, 0),
+            _ => ClickOutcome::None,
+        };
+    }
+    match app.mode {
+        AppMode::SysInfo => {
+            if SYS_BTN_DESKTOP.contains(x, y) {
+                ClickOutcome::Key(KeyCode::Esc, 0)
+            } else if SYS_BTN_REFRESH.contains(x, y) {
+                ClickOutcome::Key(KeyCode::Char, b'r')
+            } else {
+                ClickOutcome::None
+            }
+        }
+        AppMode::Notes => {
+            for (i, (_, key)) in notes_toolbar(app.cfg.lang).iter().enumerate() {
+                if notes_toolbar_rect(i).contains(x, y) {
+                    return ClickOutcome::Key(*key, 0);
+                }
+            }
+            if app.note_find_active && Rect::new(28, 94, (APP_W - 56) as i32, 24).contains(x, y) {
+                return ClickOutcome::None;
+            }
+            if !Rect::new(16, 62, (APP_W - 32) as i32, 344).contains(x, y) {
+                return ClickOutcome::None;
+            }
+            let first = notes_first_line_y(app);
+            let mut ly = first;
+            for (start, end) in note_line_ranges(&app.note_buf[..app.note_len]) {
+                if ly > NOTES_LAST_Y {
+                    break;
+                }
+                if y >= ly - 2 && y < ly - 2 + NOTES_LINE_H {
+                    // Clicking the selected line again extends the selection to the end.
+                    app.note_sel = match app.note_sel {
+                        Some((s0, s1)) if s0 == start && s1 >= end => None,
+                        _ => Some((start, (end + 1).min(app.note_len))),
+                    };
+                    app.note_status = "";
+                    return ClickOutcome::Redraw;
+                }
+                ly += NOTES_LINE_H;
+            }
+            app.note_sel = None;
+            ClickOutcome::Redraw
+        }
+        AppMode::Files => {
+            if FILES_BTN_UP.contains(x, y) {
+                return ClickOutcome::Key(KeyCode::Left, 0);
+            }
+            if FILES_BTN_COPY.contains(x, y) {
+                return ClickOutcome::Key(KeyCode::CtrlC, 0);
+            }
+            if !(16..306).contains(&x) || y < FILES_ROW_Y - 2 {
+                return ClickOutcome::None;
+            }
+            let idx = ((y - (FILES_ROW_Y - 2)) / FILES_ROW_H) as usize;
+            if FILES_ROW_Y + (idx as i32) * FILES_ROW_H > 410 {
+                return ClickOutcome::None;
+            }
+            if idx == app.file_sel {
+                ClickOutcome::Key(KeyCode::Enter, 0)
+            } else {
+                app.file_sel = idx;
+                ClickOutcome::Redraw
+            }
+        }
+        AppMode::Media => list_click(
+            &mut app.media_track,
+            3,
+            78,
+            88,
+            72,
+            y,
+            (24, (APP_W - 24) as i32),
+            x,
+        ),
+        AppMode::GamesMenu => list_click(
+            &mut app.game_menu_sel,
+            3,
+            84,
+            96,
+            78,
+            y,
+            (36, (APP_W - 36) as i32),
+            x,
+        ),
+        AppMode::Calc => {
+            for (i, &(label, (key, ch))) in CALC_KEYS.iter().enumerate() {
+                if calc_key_rect(i).contains(x, y) {
+                    if label == "sqrt" {
+                        for &b in b"sqrt(" {
+                            if app.calc_len < app.calc_expr.len() {
+                                app.calc_expr[app.calc_len] = b;
+                                app.calc_len += 1;
+                            }
+                        }
+                        app.eval_calc();
+                        return ClickOutcome::Redraw;
+                    }
+                    return ClickOutcome::Key(key, ch);
+                }
+            }
+            ClickOutcome::None
+        }
+        AppMode::Settings => {
+            for idx in 0..SETTINGS_ROWS {
+                if !settings_row_rect(idx).contains(x, y) {
+                    continue;
+                }
+                app.settings_sel = idx;
+                if let Some((slider, _, _)) = settings_slider(idx) {
+                    if let Some(pos) = slider.value_at(x, y) {
+                        settings_set_slider(&mut app.cfg, idx, pos);
+                        return ClickOutcome::Setting(idx);
+                    }
+                    return ClickOutcome::Redraw;
+                }
+                let (lt, gt) = settings_arrow_rects(idx);
+                if lt.contains(x, y) {
+                    return ClickOutcome::Key(KeyCode::Left, 0);
+                }
+                if gt.contains(x, y) || idx != 4 {
+                    // Clicking a two-state row (language / audio route) toggles it.
+                    return ClickOutcome::Key(KeyCode::Right, 0);
+                }
+                return ClickOutcome::Redraw;
+            }
+            ClickOutcome::None
+        }
+    }
+}
+
+/// Vertical card list: first click selects, clicking the selected card activates (`Enter`).
+#[allow(clippy::too_many_arguments)]
+fn list_click(
+    sel: &mut usize,
+    count: usize,
+    y0: i32,
+    step: i32,
+    h: i32,
+    y: i32,
+    (x0, x1): (i32, i32),
+    x: i32,
+) -> ClickOutcome {
+    if x < x0 || x >= x1 || y < y0 {
+        return ClickOutcome::None;
+    }
+    let idx = ((y - y0) / step) as usize;
+    if idx >= count || y - y0 - (idx as i32) * step >= h {
+        return ClickOutcome::None;
+    }
+    if idx == *sel {
+        ClickOutcome::Key(KeyCode::Enter, 0)
+    } else {
+        *sel = idx;
+        ClickOutcome::Redraw
+    }
 }
 
 fn query_soc_temp_mc(fb_port: usize) -> Option<u32> {
@@ -1288,7 +1888,13 @@ fn register_mode_menus(desktop: &DesktopClient, mode: AppMode, lang: Lang) {
                 (2, tr(lang, "New Scratch Note", "Nowa notatka")),
                 (90, tr(lang, "Close to Desktop", "Zamknij na Pulpit")),
             ];
-            let edit_items = [(3, tr(lang, "Find / Filter (Ctrl+F)", "Szukaj (Ctrl+F)"))];
+            let edit_items = [
+                (4, tr(lang, "Cut (Ctrl+X)", "Wytnij (Ctrl+X)")),
+                (5, tr(lang, "Copy (Ctrl+C)", "Kopiuj (Ctrl+C)")),
+                (6, tr(lang, "Paste (Ctrl+V)", "Wklej (Ctrl+V)")),
+                (7, tr(lang, "Select All (Ctrl+A)", "Zaznacz wszystko")),
+                (3, tr(lang, "Find / Filter (Ctrl+F)", "Szukaj (Ctrl+F)")),
+            ];
             desktop.set_contextual_menus(&[
                 (tr(lang, "File", "Plik"), &file_items),
                 (tr(lang, "Edit", "Edycja"), &edit_items),
@@ -1299,6 +1905,7 @@ fn register_mode_menus(desktop: &DesktopClient, mode: AppMode, lang: Lang) {
             let file_items = [
                 (1, tr(lang, "Open / Preview", "Otworz / Podglad")),
                 (2, tr(lang, "Parent Directory", "Katalog wyzej")),
+                (4, tr(lang, "Copy Path (Ctrl+C)", "Kopiuj sciezke")),
                 (3, tr(lang, "Expand /user DeltaFS", "Rozszerz /user")),
             ];
             desktop.set_contextual_menus(&[
@@ -1321,6 +1928,8 @@ fn register_mode_menus(desktop: &DesktopClient, mode: AppMode, lang: Lang) {
                 (1, tr(lang, "Toggle Dec / Frac", "Ulamek / Dziesietny")),
                 (2, tr(lang, "Sample Formula", "Przykladowy wzor")),
                 (3, tr(lang, "Clear", "Wyczysc")),
+                (4, tr(lang, "Copy Result (Ctrl+C)", "Kopiuj wynik")),
+                (5, tr(lang, "Paste (Ctrl+V)", "Wklej (Ctrl+V)")),
             ];
             desktop.set_contextual_menus(&[
                 (tr(lang, "Mode", "Tryb"), &mode_items),

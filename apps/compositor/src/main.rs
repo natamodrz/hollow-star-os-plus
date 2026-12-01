@@ -16,13 +16,14 @@
 //!   (`KeyCode::PointerClick` / `KeyCode::Scroll`).
 
 use libdelta_ui::delta_abi::{
-    AudioPacket, DesktopPacket, FbPacket, IpcMessage, KbdPacket, KeyCode, MSG_AUDIO_PLAY_TONE,
-    MSG_DESKTOP_ACK, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_OPEN_MENU, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
-    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_FB_PRESENT,
-    MSG_FB_SET_MODE, MSG_KBD_ACK, MSG_KBD_POINTER, MSG_KBD_READ, POINTER_FLAG_REPORT,
-    POWER_CMD_REBOOT, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_FB, SVC_KBD, SVC_UART, SVC_VFS,
-    SysCaps, errno, pack_msg, pointer_btn, unpack_msg,
+    AudioPacket, CLIPBOARD_MAX, DesktopPacket, FbPacket, IpcMessage, KbdPacket, KeyCode,
+    MSG_AUDIO_PLAY_TONE, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_OPEN_MENU,
+    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
+    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_FB_PRESENT, MSG_FB_SET_MODE, MSG_KBD_ACK,
+    MSG_KBD_POINTER, MSG_KBD_READ, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket, SVC_AUDIO,
+    SVC_DESKTOP, SVC_FB, SVC_KBD, SVC_UART, SVC_VFS, SysCaps, errno, pack_msg, pointer_btn,
+    unpack_msg,
 };
 use libdelta_ui::gfx::{
     ACCENT, ACCENT_AMBER, ACCENT_YELLOW, BAR_H, BG, BORDER, CYAN, Canvas, FB_H, FB_W, MUTED,
@@ -154,6 +155,9 @@ fn delta_main() -> usize {
         "/system/apps/Setup.hsapp/exec"
     };
     let mut current_len = copy_path(&mut current_exec, initial_path);
+    // System clipboard shared by all `.hsapp` sessions (`MSG_DESKTOP_CLIP_SET` / `_GET`).
+    let mut clip = [0u8; CLIPBOARD_MAX];
+    let mut clip_len = 0usize;
     let mut current_arg = 0u64;
 
     loop {
@@ -297,6 +301,30 @@ fn delta_main() -> usize {
                     comp.help_open = false;
                     comp.composite_and_present(&mut fb_canvas, child_shm);
                     reply_pkt_fn(msg.reply_port, &DesktopPacket::empty());
+                }
+                MSG_DESKTOP_CLIP_SET => {
+                    if let Some(req) = unpack_msg::<DesktopPacket>(&msg) {
+                        let off = req.arg as usize;
+                        let total = (req.width as usize).min(CLIPBOARD_MAX);
+                        if off == 0 {
+                            clip_len = 0;
+                        }
+                        if off == clip_len && off < total {
+                            let n = usize::from(req.text_len).min(64).min(total - off);
+                            clip[off..off + n].copy_from_slice(&req.text[..n]);
+                            clip_len = off + n;
+                        }
+                    }
+                    reply_pkt_fn(msg.reply_port, &DesktopPacket::empty());
+                }
+                MSG_DESKTOP_CLIP_GET => {
+                    let off = unpack_msg::<DesktopPacket>(&msg).map_or(0, |r| r.arg as usize);
+                    let start = off.min(clip_len);
+                    let end = (start + 64).min(clip_len);
+                    let mut rep = DesktopPacket::with_text(&clip[start..end]);
+                    rep.width = clip_len as u32;
+                    rep.arg = start as u64;
+                    reply_pkt_fn(msg.reply_port, &rep);
                 }
                 MSG_DESKTOP_POWER => {
                     let is_reboot = unpack_msg::<DesktopPacket>(&msg)
@@ -503,7 +531,15 @@ impl CompositorState {
         }
     }
 
+    /// Frosted blur radius from the Settings slider (`os.cfg` `blur=`).
+    fn blur_r(&self) -> usize {
+        usize::from(self.cfg.blur)
+    }
+
     fn blur_scratch(&self) -> Option<&'static mut [u32]> {
+        if self.cfg.blur == 0 {
+            return None;
+        }
         let (_, va) = self.blur_shm?;
         // SAFETY: `blur_shm` allocates `fb_w * fb_h * 4` bytes owned exclusively by compositor.
         Some(unsafe { core::slice::from_raw_parts_mut(va as *mut u32, self.fb_w * self.fb_h) })
@@ -625,7 +661,7 @@ impl CompositorState {
             c.draw_frosted_box(
                 rect,
                 ArcSharpStyle::modal(),
-                4,
+                self.blur_r(),
                 PANEL,
                 210,
                 ACCENT_YELLOW,
@@ -739,7 +775,13 @@ impl CompositorState {
         let bar_h = BAR_H as i32;
 
         if let Some(scratch) = self.blur_scratch() {
-            c.blur_tinted(Rect::new(0, 0, w as i32, bar_h), 3, PANEL, 200, scratch);
+            c.blur_tinted(
+                Rect::new(0, 0, w as i32, bar_h),
+                self.blur_r().min(3),
+                PANEL,
+                200,
+                scratch,
+            );
         } else {
             c.fill_rect(0, 0, w as i32, bar_h, PANEL);
         }
@@ -880,7 +922,7 @@ impl CompositorState {
             c.draw_frosted_box(
                 rect,
                 ArcSharpStyle::modal(),
-                4,
+                self.blur_r(),
                 PANEL,
                 205,
                 ACCENT_YELLOW,
@@ -949,7 +991,7 @@ impl CompositorState {
             c.draw_frosted_box(
                 rect,
                 ArcSharpStyle::modal(),
-                4,
+                self.blur_r(),
                 PANEL,
                 205,
                 ACCENT_YELLOW,
@@ -996,7 +1038,7 @@ impl CompositorState {
     fn animate_help_reveal(&self, fb_canvas: &mut Canvas) {
         let r = self.help_rect();
         if let Some(scratch) = self.blur_scratch() {
-            fb_canvas.blur_tinted(r, 4, PANEL, 165, scratch);
+            fb_canvas.blur_tinted(r, self.blur_r(), PANEL, 165, scratch);
         }
         let cx = r.x + r.w / 2;
         let cy = r.y + r.h / 2;
@@ -1026,7 +1068,7 @@ impl CompositorState {
             c.draw_frosted_box(
                 r,
                 ArcSharpStyle::modal(),
-                4,
+                self.blur_r(),
                 PANEL,
                 195,
                 ACCENT_YELLOW,

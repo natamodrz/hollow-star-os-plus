@@ -1,10 +1,11 @@
 //! EL0 client wrapper for the Hollow Star OS+ Desktop Compositor (`svc.desktop`).
 
 use crate::delta_abi::{
-    DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, MSG_DESKTOP_CONNECT,
-    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_OPEN_MENU, MSG_DESKTOP_POLL_KEY,
-    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
-    MSG_DESKTOP_SET_MODE, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, SVC_DESKTOP, pack_msg, unpack_msg,
+    CLIPBOARD_MAX, DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET,
+    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
+    MSG_DESKTOP_OPEN_MENU, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
+    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, POWER_CMD_REBOOT,
+    POWER_CMD_SHUTDOWN, SVC_DESKTOP, pack_msg, unpack_msg,
 };
 use crate::gfx::{Canvas, FB_H, FB_W};
 
@@ -24,6 +25,9 @@ pub struct DesktopClient {
     shm_id: u64,
     pub canvas: Canvas,
     pub launch_arg: u64,
+    /// Scratch `Shm` backing [`Canvas::frost_box`] (allocated by [`Self::set_frost`]).
+    frost_shm: Option<(u64, usize)>,
+    frost_radius: u8,
 }
 
 impl DesktopClient {
@@ -37,6 +41,8 @@ impl DesktopClient {
             shm_id,
             canvas,
             launch_arg,
+            frost_shm: None,
+            frost_radius: 0,
         })
     }
 
@@ -112,7 +118,92 @@ impl DesktopClient {
         let (new_id, new_canvas, _) = Self::attach_surface(self.port_cap)?;
         self.shm_id = new_id;
         self.canvas = new_canvas;
+        self.release_frost();
+        self.set_frost(self.frost_radius);
         Ok(())
+    }
+
+    /// Enables frosted-glass panels ([`Canvas::frost_box`]) with blur `radius` (`0` = off),
+    /// allocating a private full-surface scratch `Shm` on first use.
+    pub fn set_frost(&mut self, radius: u8) {
+        self.frost_radius = radius;
+        if radius > 0 && self.frost_shm.is_none() {
+            let bytes = self.canvas.width * self.canvas.height * 4;
+            self.frost_shm = libdelta::shm_create(bytes).ok();
+        }
+        let scratch = match self.frost_shm {
+            Some((_, va)) if radius > 0 => {
+                // SAFETY: `frost_shm` is a private `width * height * 4`-byte `Shm` mapping owned by
+                // this client for as long as it is attached to `canvas` (released before unmap).
+                Some(unsafe {
+                    core::slice::from_raw_parts_mut(
+                        va as *mut u32,
+                        self.canvas.width * self.canvas.height,
+                    )
+                })
+            }
+            _ => None,
+        };
+        self.canvas.set_frost(scratch, radius);
+    }
+
+    fn release_frost(&mut self) {
+        self.canvas.set_frost(None, 0);
+        if let Some((id, _)) = self.frost_shm.take() {
+            let _ = libdelta::shm_unmap(id);
+        }
+    }
+
+    /// Copies `data` (truncated to [`CLIPBOARD_MAX`]) into the system clipboard.
+    pub fn clipboard_set(&self, data: &[u8]) {
+        let data = &data[..data.len().min(CLIPBOARD_MAX)];
+        let mut off = 0usize;
+        loop {
+            let end = (off + 64).min(data.len());
+            let mut pkt = DesktopPacket::with_text(&data[off..end]);
+            pkt.arg = off as u64;
+            pkt.width = data.len() as u32;
+            let req = pack_msg(MSG_DESKTOP_CLIP_SET, &pkt);
+            let mut reply = IpcMessage::new(0);
+            if libdelta::port_call(self.port_cap, &req, &mut reply).is_err() {
+                return;
+            }
+            off = end;
+            if off >= data.len() {
+                return;
+            }
+        }
+    }
+
+    /// Reads the system clipboard into `out`; returns the number of bytes copied.
+    pub fn clipboard_get(&self, out: &mut [u8]) -> usize {
+        let mut off = 0usize;
+        let mut total = usize::MAX;
+        while off < out.len() && off < total {
+            let mut pkt = DesktopPacket::empty();
+            pkt.arg = off as u64;
+            let req = pack_msg(MSG_DESKTOP_CLIP_GET, &pkt);
+            let mut reply = IpcMessage::new(0);
+            if libdelta::port_call(self.port_cap, &req, &mut reply).is_err()
+                || reply.tag != MSG_DESKTOP_ACK
+            {
+                break;
+            }
+            let Some(rep) = unpack_msg::<DesktopPacket>(&reply) else {
+                break;
+            };
+            total = rep.width as usize;
+            let n = usize::from(rep.text_len)
+                .min(64)
+                .min(out.len() - off)
+                .min(total.saturating_sub(off));
+            if n == 0 {
+                break;
+            }
+            out[off..off + n].copy_from_slice(&rep.text[..n]);
+            off += n;
+        }
+        off
     }
 
     /// Tells the compositor to present the current fullscreen app surface.
@@ -255,6 +346,7 @@ impl DesktopClient {
 
 impl Drop for DesktopClient {
     fn drop(&mut self) {
+        self.release_frost();
         let _ = libdelta::shm_unmap(self.shm_id);
     }
 }

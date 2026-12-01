@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Hollow Star OS+ v0.7.0-rc.3 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
+# Hollow Star OS+ v0.7.1-rc.3 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
 # Usage:
 #   ./test-rc1.sh [--auto]   Non-blocking automated E2E verification (QMP screendump + USB-HID + UART + Audio + DeltaFS)
 #   ./test-rc1.sh --gui      Interactive QEMU Cocoa/GUI window with CoreAudio, USB keyboard + tablet & user-net
@@ -59,6 +59,13 @@ import zlib
 from pathlib import Path
 
 qmp_sock = Path("target/rc1-qmp.sock")
+ppm_notes_empty = Path("target/rc1-notes-empty.ppm")
+ppm_notes = Path("target/rc1-notes.ppm")
+png_notes = Path("target/rc1-notes.png")
+ppm_settings = Path("target/rc1-settings.ppm")
+png_settings = Path("target/rc1-settings.png")
+ppm_settings_noblur = Path("target/rc1-settings-noblur.ppm")
+png_settings_noblur = Path("target/rc1-settings-noblur.png")
 ppm_desktop = Path("target/rc1-desktop.ppm")
 png_desktop = Path("target/rc1-desktop.png")
 ppm_launcher = Path("target/rc1-launcher.ppm")
@@ -68,7 +75,8 @@ png_terminal = Path("target/rc1-terminal.png")
 wav_path = Path("target/rc1-audio.wav")
 log_path = Path("target/rc1-smoke.log")
 
-for p in (qmp_sock, ppm_desktop, png_desktop, ppm_launcher, png_launcher, ppm_terminal, png_terminal, wav_path, log_path):
+for p in (qmp_sock, ppm_notes_empty, ppm_notes, png_notes, ppm_settings, png_settings,
+          ppm_settings_noblur, png_settings_noblur, ppm_desktop, png_desktop, ppm_launcher, png_launcher, ppm_terminal, png_terminal, wav_path, log_path):
     if p.exists():
         p.unlink()
 
@@ -116,6 +124,15 @@ def qmp_cmd(obj):
 def send_usb_key(qcode: str, delay: float = 0.2):
     qmp_cmd({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": qcode}]}})
     time.sleep(delay)
+
+def send_ctrl(qcode: str, delay: float = 0.35):
+    qmp_cmd({"execute": "send-key", "arguments": {"keys": [
+        {"type": "qcode", "data": "ctrl"}, {"type": "qcode", "data": qcode}]}})
+    time.sleep(delay)
+
+def screendump(path: Path, settle: float = 0.25):
+    qmp_cmd({"execute": "screendump", "arguments": {"filename": str(path)}})
+    time.sleep(settle)
 
 FB_W, FB_H = 640, 480
 
@@ -172,6 +189,25 @@ send_usb_key("ret", 0.45)
 send_usb_key("5", 0.45)
 send_usb_key("spc", 0.45)
 send_usb_key("esc", 0.45)
+
+# 4. Clipboard: Notes ('3') -> Ctrl+A, Ctrl+C -> Ctrl+N (empty scratch note) -> Ctrl+V pastes back.
+send_usb_key("3", 0.9)
+send_ctrl("a")
+send_ctrl("c")
+send_ctrl("n", 0.5)
+screendump(ppm_notes_empty)
+send_ctrl("v", 0.6)
+screendump(ppm_notes)
+send_usb_key("esc", 0.6)
+
+# 5. Settings ('8'): frosted panels at default blur, then click the Blur slider to 0 (mouse).
+send_usb_key("8", 0.9)
+screendump(ppm_settings)
+BLUR_SLIDER_Y = 32 + 70 + 5 * 54 + (46 - 14) // 2 + 7
+mouse_move(330, BLUR_SLIDER_Y, 0.4)
+mouse_click("left", 0.8)
+mouse_move(600, 470, 0.4)  # park the cursor away from the compared region
+screendump(ppm_settings_noblur)
 sock.close()
 
 time.sleep(0.35)
@@ -199,6 +235,9 @@ def convert_ppm_to_png(ppm: Path, png: Path) -> int:
     return non_black
 
 px_desktop = convert_ppm_to_png(ppm_desktop, png_desktop)
+convert_ppm_to_png(ppm_notes, png_notes)
+convert_ppm_to_png(ppm_settings, png_settings)
+convert_ppm_to_png(ppm_settings_noblur, png_settings_noblur)
 px_launcher = convert_ppm_to_png(ppm_launcher, png_launcher)
 
 def ppm_pixel(ppm: Path, x: int, y: int):
@@ -213,6 +252,12 @@ def cursor_visible(ppm: Path) -> bool:
     return ppm_pixel(ppm, CURSOR_X, CURSOR_Y) == (0x05, 0x08, 0x11) and any(
         ppm_pixel(ppm, CURSOR_X + dx, CURSOR_Y + dy) == fill for dx in range(1, 8) for dy in range(4, 12)
     )
+
+def region_diff(a: Path, b: Path, x0: int, x1: int, y0: int, y1: int, step: int = 6) -> float:
+    if not (a.exists() and b.exists()):
+        return 0.0
+    pts = [(x, y) for x in range(x0, x1, step) for y in range(y0, y1, step)]
+    return sum(1 for (x, y) in pts if ppm_pixel(a, x, y) != ppm_pixel(b, x, y)) / len(pts)
 
 def start_window_opened() -> bool:
     # The centered Start window covers the screen center; the desktop shot (before click) does not.
@@ -230,6 +275,8 @@ checks = {
         and cursor_visible(ppm_desktop)
         and start_window_opened()
     ),
+    "Clipboard (Notes Ctrl+A/C/N/V)": region_diff(ppm_notes_empty, ppm_notes, 28, 600, 132, 380) > 0.02,
+    "Settings Blur slider (mouse)": region_diff(ppm_settings, ppm_settings_noblur, 40, 600, 104, 400) > 0.05,
     "Audio RT (Priority 110 + WAV)": "[el0/drv-audio] Real-Time Audio server online (EL0, Priority 110" in out_text and wav_path.exists(),
     "Network Device (QEMU usb-net + kernel)": "KERNEL PANIC" not in out_text and "panicked at" not in out_text,
     "Storage & Mach/OSX (.dkex + .dylib)": "[el0/shell] DeltaFS WAL write & read-back" in out_text and "[el0/DeltaDiag.dkex] Loaded Mach .dkex extension + libdelta_kit.dylib (dyld W^X OK)" in out_text,
@@ -250,6 +297,8 @@ for name, ok in checks.items():
 print(f"[RC] Desktop shot  : {png_desktop} ({px_desktop} px, cursor={cursor_visible(ppm_desktop)})")
 print(f"[RC] Launcher shot : {png_launcher} ({px_launcher} px)")
 print(f"[RC] Terminal shot : {png_terminal} ({px_terminal} px)")
+print(f"[RC] Notes shot    : {png_notes}")
+print(f"[RC] Settings shots: {png_settings} / {png_settings_noblur}")
 print(f"[RC] Serial log    : {log_path}")
 if failed:
     print(out_text, file=sys.stderr)

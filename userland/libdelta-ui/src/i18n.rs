@@ -33,7 +33,14 @@ pub struct OsConfig {
     pub high_score_brick: u32,
     pub high_score_tetris: u32,
     pub high_score_race: u32,
+    /// Frosted-glass blur strength (`0` = off .. [`BLUR_MAX`]), set by the Settings slider.
+    pub blur: u8,
 }
+
+/// Maximum frosted blur strength (box-blur radius in pixels).
+pub const BLUR_MAX: u8 = 8;
+/// Default frosted blur strength.
+pub const BLUR_DEFAULT: u8 = 4;
 
 impl OsConfig {
     pub const fn defaults() -> Self {
@@ -54,6 +61,7 @@ impl OsConfig {
             high_score_brick: 0,
             high_score_tetris: 0,
             high_score_race: 0,
+            blur: BLUR_DEFAULT,
         }
     }
 
@@ -86,6 +94,7 @@ impl OsConfig {
                     "hs_brick" => self.high_score_brick = parse_u32(v.trim()),
                     "hs_tetris" => self.high_score_tetris = parse_u32(v.trim()),
                     "hs_race" => self.high_score_race = parse_u32(v.trim()),
+                    "blur" => self.blur = parse_u32(v.trim()).min(u32::from(BLUR_MAX)) as u8,
                     _ => {}
                 }
             }
@@ -136,6 +145,8 @@ impl OsConfig {
         fmt.u32(self.high_score_tetris);
         fmt.str("\nhs_race=");
         fmt.u32(self.high_score_race);
+        fmt.str("\nblur=");
+        fmt.u32(u32::from(self.blur));
         fmt.str("\n");
         let _ = libdelta::vfs_write_file(vfs, "/user/config/os.cfg", fmt.as_bytes());
     }

@@ -78,6 +78,14 @@ pub const MSG_DESKTOP_SET_MODE: u64 = 0x707;
 pub const MSG_DESKTOP_POWER: u64 = 0x708;
 pub const MSG_DESKTOP_SET_MENU: u64 = 0x709;
 pub const MSG_DESKTOP_OPEN_MENU: u64 = 0x70A;
+/// Writes one chunk of the system clipboard (`arg` = byte offset, `width` = total length,
+/// `text[..text_len]` = chunk). Offset `0` starts a new clip.
+pub const MSG_DESKTOP_CLIP_SET: u64 = 0x70B;
+/// Reads one chunk of the system clipboard (`arg` = byte offset). Reply: `width` = total length,
+/// `text[..text_len]` = chunk at `arg`.
+pub const MSG_DESKTOP_CLIP_GET: u64 = 0x70C;
+/// Maximum clipboard size held by the compositor.
+pub const CLIPBOARD_MAX: usize = 1024;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
 
 /// Power management sub-commands passed to [`SyscallId::PowerControl`] and [`MSG_DESKTOP_POWER`].
@@ -369,6 +377,12 @@ pub enum KeyCode {
     PointerClick = 19,
     /// Mouse wheel step (`ch` = signed `i8` delta as `u8`; positive = scroll up / away from user).
     Scroll = 20,
+    /// Paste from clipboard.
+    CtrlV = 21,
+    /// Cut to clipboard.
+    CtrlX = 22,
+    /// Select all.
+    CtrlA = 23,
 }
 
 impl KeyCode {
@@ -394,6 +408,9 @@ impl KeyCode {
             18 => Self::MenuAction,
             19 => Self::PointerClick,
             20 => Self::Scroll,
+            21 => Self::CtrlV,
+            22 => Self::CtrlX,
+            23 => Self::CtrlA,
             _ => Self::None,
         }
     }
