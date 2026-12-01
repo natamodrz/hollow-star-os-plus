@@ -86,6 +86,46 @@ echo "  Hollow Star OS+ — Kreator i Flasher Obrazu Karty microSD"
 echo "  Wykryty system: $OS_LABEL"
 echo "=================================================================="
 
+# Ask at the very start whether to delete an already-built test image and rebuild a fresh one.
+if [ -t 0 ] && [ -t 1 ] && [ "$NO_FLASH" = "0" ] && [ "$BOARD_SET" = "0" ] && [ -z "$TARGET_DISK" ]; then
+  EXISTING_IMGS=()
+  for f in target/hollow-star-os-plus-*-hw-test.img; do
+    if [ -f "$f" ]; then
+      EXISTING_IMGS+=("$f")
+    fi
+  done
+  if [ "${#EXISTING_IMGS[@]}" -gt 0 ]; then
+    echo ""
+    echo "[hw-image] Znaleziono zbudowany obraz testowy:"
+    for idx in "${!EXISTING_IMGS[@]}"; do
+      echo "  [$((idx + 1))] ${EXISTING_IMGS[$idx]}"
+    done
+    printf "Czy chcesz usunąć zbudowany obraz i zrobić nowy? [t/N]: "
+    read -r rebuild_ans || true
+    case "${rebuild_ans:-n}" in
+      t|tak|T|TAK|y|yes|Y|YES)
+        for f in "${EXISTING_IMGS[@]}"; do
+          rm -f "$f"
+          echo "[hw-image] Usunięto stary obraz: $f"
+        done
+        ;;
+      *)
+        REUSE_IMG="${EXISTING_IMGS[0]}"
+        if [ "${#EXISTING_IMGS[@]}" -gt 1 ]; then
+          printf "Którego obrazu użyć? [1-%d]: " "${#EXISTING_IMGS[@]}"
+          read -r pick_idx || true
+          if [ -n "${pick_idx:-}" ] && [ "$pick_idx" -ge 1 ] 2>/dev/null && [ "$pick_idx" -le "${#EXISTING_IMGS[@]}" ] 2>/dev/null; then
+            REUSE_IMG="${EXISTING_IMGS[$((pick_idx - 1))]}"
+          fi
+        fi
+        echo "[hw-image] Pomijam kompilację — przechodzę do flashowania: $REUSE_IMG"
+        python3 tools/flash_sd.py --image "$REUSE_IMG"
+        exit 0
+        ;;
+    esac
+  fi
+fi
+
 # Interactive board & UART wizard when running in a terminal without explicit flags.
 if [ -t 0 ] && [ -t 1 ] && [ "$NO_FLASH" = "0" ] && [ -z "$TARGET_DISK" ]; then
   if [ "$BOARD_SET" = "0" ]; then

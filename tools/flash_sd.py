@@ -258,6 +258,62 @@ UART_MODES = [
 ]
 
 
+def find_existing_hw_images() -> list[Path]:
+    target_dir = REPO_ROOT / "target"
+    if not target_dir.exists():
+        return []
+    return sorted(target_dir.glob("hollow-star-os-plus-*-hw-test.img"))
+
+
+def ask_reuse_or_rebuild(candidates: list[Path]) -> Path | None:
+    """Asks whether to delete existing built image(s) and build a fresh one.
+
+    Returns the existing image `Path` to reuse, or `None` when existing image(s)
+    were deleted / should be rebuilt.
+    """
+    if not candidates or not sys.stdin.isatty():
+        return None
+
+    print("")
+    if len(candidates) == 1:
+        mb = candidates[0].stat().st_size / (1024 * 1024)
+        print(f"[flash] Znaleziono zbudowany obraz: {candidates[0].relative_to(REPO_ROOT)} ({mb:.0f} MiB)")
+    else:
+        print("[flash] Znaleziono zbudowane obrazy testowe:")
+        for idx, img in enumerate(candidates, start=1):
+            mb = img.stat().st_size / (1024 * 1024)
+            print(f"  [{idx}] {img.relative_to(REPO_ROOT)} ({mb:.0f} MiB)")
+
+    try:
+        ans = input("Czy chcesz usunąć zbudowany obraz i zrobić nowy? [t/N]: ").strip().lower()
+    except EOFError:
+        return None
+
+    if ans in ("t", "tak", "y", "yes"):
+        for img in candidates:
+            try:
+                img.unlink()
+                print(f"[flash] Usunięto stary obraz: {img.relative_to(REPO_ROOT)}")
+            except OSError as exc:
+                print(f"[flash] Ostrzeżenie: nie udało się usunąć {img}: {exc}", file=sys.stderr)
+        return None
+
+    if len(candidates) == 1:
+        print(f"[flash] Pomijam budowanie — używam istniejącego obrazu: {candidates[0].name}")
+        return candidates[0]
+
+    while True:
+        try:
+            pick = input(f"Którego obrazu użyć? [1-{len(candidates)}]: ").strip()
+        except EOFError:
+            return candidates[0]
+        if pick.isdigit() and 1 <= int(pick) <= len(candidates):
+            chosen = candidates[int(pick) - 1]
+            print(f"[flash] Wybrano istniejący obraz: {chosen.name}")
+            return chosen
+        print("[flash] Podaj poprawny numer obrazu z listy.")
+
+
 def select_device_and_build(
     board_arg: str,
     uart_arg: str,
@@ -303,9 +359,13 @@ def select_device_and_build(
             uart = "mini" if u_ans in ("2", "mini") else "pl011"
 
     out_img = REPO_ROOT / "target" / f"hollow-star-os-plus-{board}-{uart}-hw-test.img"
-    if no_build and out_img.exists():
-        print(f"[flash] Używam istniejącego obrazu (--no-build): {out_img}")
-        return out_img
+    if out_img.exists():
+        if no_build:
+            print(f"[flash] Używam istniejącego obrazu (--no-build): {out_img}")
+            return out_img
+        reused = ask_reuse_or_rebuild([out_img])
+        if reused is not None:
+            return reused
 
     builder = REPO_ROOT / "build-test-image.sh"
     if not builder.exists():
@@ -387,6 +447,11 @@ Przykłady użycia / Usage examples:
         return 0
 
     image_path = args.image
+    if image_path is None and not args.board and not args.no_build:
+        existing = find_existing_hw_images()
+        if existing:
+            image_path = ask_reuse_or_rebuild(existing)
+
     if image_path is None:
         try:
             image_path = select_device_and_build(
