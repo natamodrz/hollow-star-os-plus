@@ -18,6 +18,10 @@ pub enum InputEvent {
     Click { x: i32, y: i32, buttons: u8 },
     /// Mouse wheel step (positive = scroll up).
     Scroll(i8),
+    /// Pointer moved while the button of a delivered `Click` is still held.
+    Drag { x: i32, y: i32, buttons: u8 },
+    /// Button of a delivered `Click` released.
+    Release { x: i32, y: i32, buttons: u8 },
 }
 
 pub struct DesktopClient {
@@ -249,6 +253,22 @@ impl DesktopClient {
                 })
             }
             KeyCode::Scroll => Some(InputEvent::Scroll(pkt.key_ch as i8)),
+            KeyCode::PointerDrag => {
+                let (x, y) = pkt.pointer_xy();
+                Some(InputEvent::Drag {
+                    x: x as i32,
+                    y: y as i32,
+                    buttons: pkt.key_ch,
+                })
+            }
+            KeyCode::PointerRelease => {
+                let (x, y) = pkt.pointer_xy();
+                Some(InputEvent::Release {
+                    x: x as i32,
+                    y: y as i32,
+                    buttons: pkt.key_ch,
+                })
+            }
             code => Some(InputEvent::Key(code, pkt.key_ch)),
         }
     }

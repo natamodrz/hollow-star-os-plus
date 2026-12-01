@@ -212,7 +212,9 @@ fn delta_main() -> usize {
                 continue;
             }
             Some(InputEvent::Key(key, ch)) => (key, ch),
-            Some(InputEvent::Scroll(_)) => continue,
+            Some(InputEvent::Scroll(_) | InputEvent::Drag { .. } | InputEvent::Release { .. }) => {
+                continue;
+            }
             Some(InputEvent::Click { x, y, buttons }) => {
                 match handle_click(&mut desktop, &mut state, blur_shm, vfs, x, y, buttons) {
                     ClickResult::Launched => {

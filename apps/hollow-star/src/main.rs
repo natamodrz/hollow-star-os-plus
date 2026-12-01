@@ -28,7 +28,8 @@ use libdelta_ui::gfx::{
 };
 use libdelta_ui::{
     ArcSharpStyle, BLUR_MAX, BufWriter, DISPLAY_MODES, DesktopClient, InputEvent, Lang, OsConfig,
-    Rect, Slider, app_origin, draw_wallpaper, to_app_local, tr, wireless_enabled,
+    Rect, Slider, TextEdit, app_origin, draw_wallpaper, measure_ubuntu, to_app_local, tr,
+    wireless_enabled,
 };
 
 const SETTINGS_ROWS: usize = 6;
@@ -75,15 +76,20 @@ struct AppState {
     mode: AppMode,
     in_gameplay: bool,
     // Notes
-    note_buf: [u8; 512],
-    note_len: usize,
+    /// Note text with caret, mouse/keyboard selection and scroll position.
+    note: TextEdit<512>,
     note_path: &'static str,
     note_status: &'static str,
     note_filter: [u8; 24],
     note_filter_len: usize,
     note_find_active: bool,
-    /// Selected byte range in `note_buf` (`Ctrl+A`, click on a line) for copy / cut / replace.
-    note_sel: Option<(usize, usize)>,
+    /// Caret blink phase and idle tick counter.
+    note_caret_on: bool,
+    note_blink_ticks: u32,
+    /// Left button held after pressing inside the editor: drags extend the selection.
+    note_dragging: bool,
+    /// Settings slider row being dragged with the mouse.
+    settings_drag: Option<usize>,
     // Files
     file_dir: [u8; 64],
     file_dir_len: usize,
@@ -126,14 +132,16 @@ impl AppState {
             dylib_count: 0,
             mode: AppMode::from_arg(arg),
             in_gameplay: false,
-            note_buf: [0; 512],
-            note_len: 0,
+            note: TextEdit::new(),
             note_path: "/user/notes/welcome.md",
             note_status: "",
             note_filter: [0; 24],
             note_filter_len: 0,
             note_find_active: false,
-            note_sel: None,
+            note_caret_on: true,
+            note_blink_ticks: 0,
+            note_dragging: false,
+            settings_drag: None,
             file_dir: [0; 64],
             file_dir_len: 1,
             file_sel: 0,
@@ -166,16 +174,13 @@ impl AppState {
 
     fn load_note(&mut self, path: &'static str) {
         self.note_path = path;
-        self.note_len = 0;
-        self.note_sel = None;
-        if let Ok(n) = libdelta::vfs_read_file(self.vfs, path, &mut self.note_buf) {
-            self.note_len = n;
-        }
+        let n = libdelta::vfs_read_file(self.vfs, path, self.note.storage_mut()).unwrap_or(0);
+        self.note.set_len(n);
     }
 
     fn save_note(&mut self) {
         let _ = libdelta::vfs_mkdir(self.vfs, "/user/notes");
-        let _ = libdelta::vfs_write_file(self.vfs, self.note_path, &self.note_buf[..self.note_len]);
+        let _ = libdelta::vfs_write_file(self.vfs, self.note_path, self.note.text());
         self.note_status = tr(self.cfg.lang, "Saved!", "Zapisano!");
     }
 
@@ -251,16 +256,45 @@ fn delta_main() -> usize {
 
         let (key, ch) = match desktop.poll_event() {
             None => {
+                if app.mode == AppMode::Notes && !app.in_gameplay {
+                    app.note_blink_ticks += 1;
+                    if app.note_blink_ticks >= 30 {
+                        app.note_blink_ticks = 0;
+                        app.note_caret_on = !app.note_caret_on;
+                        dirty = true;
+                    }
+                }
                 libdelta_ui::sleep_ms(if app.in_gameplay { 24 } else { 16 });
                 continue;
             }
             Some(InputEvent::Key(k, c)) => (k, c),
+            Some(InputEvent::Scroll(d)) if app.mode == AppMode::Notes && !app.in_gameplay => {
+                let visible = notes_visible_lines(&app);
+                app.note.scroll_by(-3 * i32::from(d.signum()), visible);
+                dirty = true;
+                continue;
+            }
             Some(InputEvent::Scroll(d)) => {
                 if d > 0 {
                     (KeyCode::Up, 0)
                 } else {
                     (KeyCode::Down, 0)
                 }
+            }
+            Some(InputEvent::Drag { x, y, .. }) => {
+                let (lx, ly) = to_app_local(desktop.canvas.width, desktop.canvas.height, x, y);
+                dirty |= pointer_drag(&mut app, &mut desktop, lx, ly);
+                continue;
+            }
+            Some(InputEvent::Release { x, y, .. }) => {
+                let (lx, ly) = to_app_local(desktop.canvas.width, desktop.canvas.height, x, y);
+                dirty |= pointer_drag(&mut app, &mut desktop, lx, ly);
+                app.note_dragging = false;
+                if let Some(sel) = app.settings_drag.take() {
+                    apply_setting_change(&mut app, &mut desktop, sel);
+                    dirty = true;
+                }
+                continue;
             }
             Some(InputEvent::Click { x, y, buttons }) => {
                 let (lx, ly) = to_app_local(desktop.canvas.width, desktop.canvas.height, x, y);
@@ -367,7 +401,7 @@ fn delta_main() -> usize {
                 2 => match app.mode {
                     AppMode::Notes => {
                         app.load_note("/user/notes/scratch.md");
-                        app.note_len = 0;
+                        app.note.clear();
                         app.note_status = tr(app.cfg.lang, "New note", "Nowa notatka");
                         dirty = true;
                     }
@@ -468,6 +502,8 @@ fn delta_main() -> usize {
             },
             AppMode::Notes => {
                 app.note_status = "";
+                app.note_caret_on = true;
+                app.note_blink_ticks = 0;
                 match key {
                     KeyCode::Esc => {
                         if app.note_find_active {
@@ -484,7 +520,7 @@ fn delta_main() -> usize {
                     }
                     KeyCode::CtrlN => {
                         app.load_note("/user/notes/scratch.md");
-                        app.note_len = 0;
+                        app.note.clear();
                         app.note_status = tr(app.cfg.lang, "New note", "Nowa notatka");
                         dirty = true;
                     }
@@ -501,8 +537,8 @@ fn delta_main() -> usize {
                             if app.note_filter_len > 0 {
                                 app.note_filter_len -= 1;
                             }
-                        } else if !notes_delete_selection(&mut app) && app.note_len > 0 {
-                            app.note_len -= 1;
+                        } else {
+                            app.note.backspace();
                         }
                         dirty = true;
                     }
@@ -510,8 +546,24 @@ fn delta_main() -> usize {
                         if app.note_find_active {
                             app.note_find_active = false;
                         } else {
-                            notes_insert(&mut app, b"\n");
+                            app.note.insert(b"\n");
                         }
+                        dirty = true;
+                    }
+                    KeyCode::Left => {
+                        app.note.move_left();
+                        dirty = true;
+                    }
+                    KeyCode::Right => {
+                        app.note.move_right();
+                        dirty = true;
+                    }
+                    KeyCode::Up => {
+                        app.note.move_line(-1);
+                        dirty = true;
+                    }
+                    KeyCode::Down => {
+                        app.note.move_line(1);
                         dirty = true;
                     }
                     KeyCode::Char if (0x20..=0x7E).contains(&ch) => {
@@ -521,12 +573,14 @@ fn delta_main() -> usize {
                                 app.note_filter_len += 1;
                             }
                         } else {
-                            notes_insert(&mut app, &[ch]);
+                            app.note.insert(&[ch]);
                         }
                         dirty = true;
                     }
                     _ => {}
                 }
+                let visible = notes_visible_lines(&app);
+                app.note.ensure_cursor_visible(visible);
             }
             AppMode::Files => match key {
                 KeyCode::Esc => {
@@ -990,19 +1044,39 @@ fn render_notes(c: &mut Canvas, app: &AppState, lang: Lang) {
     }
 
     let filter = core::str::from_utf8(&app.note_filter[..app.note_filter_len]).unwrap_or("");
-    let mut y = notes_first_line_y(app);
+    let first_y = notes_first_line_y(app);
+    let visible = notes_visible_lines(app);
+    let text = app.note.text();
+    let sel = app.note.selection();
+    let cursor = app.note.cursor();
 
-    for (start, end) in note_line_ranges(&app.note_buf[..app.note_len]) {
-        if y > NOTES_LAST_Y {
-            break;
+    for (row, (start, end)) in app
+        .note
+        .line_ranges()
+        .enumerate()
+        .skip(app.note.scroll)
+        .take(visible)
+    {
+        let y = first_y + (row - app.note.scroll) as i32 * NOTES_LINE_H;
+        let bytes = &text[start..end];
+        let line = core::str::from_utf8(bytes).unwrap_or("");
+
+        // Selection highlight (character-precise; a selected line break extends a little).
+        if let Some((s0, s1)) = sel {
+            let a = s0.max(start);
+            let b = s1.min(end);
+            if a <= b && s0 <= end && s1 > start {
+                let x0 = NOTES_TEXT_X + note_measure(&bytes[..a - start]);
+                let mut x1 = NOTES_TEXT_X + note_measure(&bytes[..b - start]);
+                if s1 > end {
+                    x1 += 6;
+                }
+                if x1 > x0 {
+                    c.fill_rect(x0, y - 2, x1 - x0, 19, NOTES_SEL_BG);
+                }
+            }
         }
-        let line = core::str::from_utf8(&app.note_buf[start..end]).unwrap_or("");
-        if let Some((s0, s1)) = app.note_sel
-            && start < s1
-            && s0 <= end
-        {
-            c.fill_rect(24, y - 2, (APP_W - 48) as i32, 19, 0x0035_4A6E);
-        }
+
         let color = if !filter.is_empty() && line.contains(filter) {
             OK_GREEN
         } else if line.starts_with('#') {
@@ -1012,9 +1086,26 @@ fn render_notes(c: &mut Canvas, app: &AppState, lang: Lang) {
         } else {
             TEXT
         };
-        c.draw_text(28, y, line, color);
-        y += NOTES_LINE_H;
+        c.draw_text(NOTES_TEXT_X, y, line, color);
+
+        if app.note_caret_on && !app.note_find_active && (start..=end).contains(&cursor) {
+            let cx = NOTES_TEXT_X + note_measure(&bytes[..cursor - start]);
+            c.fill_rect(cx, y - 2, 2, 18, ACCENT_AMBER);
+        }
     }
+
+    // Caret position / scroll indicator.
+    let (line_no, col) = app.note.cursor_line_col();
+    let mut pos = [0u8; 40];
+    let mut pw = BufWriter::new(&mut pos);
+    pw.str(tr(lang, "Ln ", "Wiersz "));
+    pw.u32(line_no as u32 + 1);
+    pw.str(tr(lang, ", Col ", ", Kol "));
+    pw.u32(col as u32 + 1);
+    pw.str("  ");
+    pw.u32(app.note.len() as u32);
+    pw.str("/512 B");
+    c.draw_text_right((APP_W - 28) as i32, 386, pw.as_str(), MUTED);
 
     for (i, (label, _)) in notes_toolbar(lang).iter().enumerate() {
         draw_button(c, notes_toolbar_rect(i), label, false);
@@ -1022,32 +1113,63 @@ fn render_notes(c: &mut Canvas, app: &AppState, lang: Lang) {
 }
 
 const NOTES_LINE_H: i32 = 20;
-const NOTES_LAST_Y: i32 = 382;
+const NOTES_LAST_Y: i32 = 362;
+const NOTES_TEXT_X: i32 = 28;
+const NOTES_SEL_BG: u32 = 0x0035_4A6E;
+
+fn note_measure(bytes: &[u8]) -> i32 {
+    measure_ubuntu(core::str::from_utf8(bytes).unwrap_or(""), 1)
+}
+
+fn notes_visible_lines(app: &AppState) -> usize {
+    ((NOTES_LAST_Y - notes_first_line_y(app)) / NOTES_LINE_H + 1).max(1) as usize
+}
+
+/// Text index under app-local point `(x, y)` in the Notes editor (clamped to the viewport rows).
+fn notes_index_at(app: &AppState, x: i32, y: i32) -> usize {
+    let first = notes_first_line_y(app);
+    let row = ((y - (first - 2)).max(0) / NOTES_LINE_H) as usize;
+    let row = row.min(notes_visible_lines(app) - 1);
+    app.note
+        .index_at(app.note.scroll + row, x - NOTES_TEXT_X, note_measure)
+}
+
+/// Handles a pointer drag / release at app-local `(x, y)`: extends the Notes selection (with
+/// auto-scroll at the viewport edges) or moves a dragged Settings slider. Returns `dirty`.
+fn pointer_drag(app: &mut AppState, desktop: &mut DesktopClient, x: i32, y: i32) -> bool {
+    if app.mode == AppMode::Notes && app.note_dragging {
+        let visible = notes_visible_lines(app);
+        if y < notes_first_line_y(app) - 2 {
+            app.note.scroll_by(-1, visible);
+        } else if y > NOTES_LAST_Y + NOTES_LINE_H {
+            app.note.scroll_by(1, visible);
+        }
+        let idx = notes_index_at(app, x, y);
+        app.note.move_to(idx, true);
+        app.note_caret_on = true;
+        return true;
+    }
+    if app.mode == AppMode::Settings
+        && let Some(row) = app.settings_drag
+        && let Some((slider, _, _)) = settings_slider(row)
+    {
+        let r = slider.rect;
+        let pos = slider
+            .value_at(x.clamp(r.x, r.x + r.w), r.y + r.h / 2)
+            .unwrap_or(0);
+        if pos != settings_slider_pos(&app.cfg, row) {
+            settings_set_slider(&mut app.cfg, row, pos);
+            if row == 5 {
+                desktop.set_frost(app.cfg.blur);
+            }
+            return true;
+        }
+    }
+    false
+}
 
 fn notes_first_line_y(app: &AppState) -> i32 {
     if app.note_find_active { 126 } else { 100 }
-}
-
-/// Byte ranges `[start, end)` of each `\n`-separated line (a trailing empty line is included).
-fn note_line_ranges(buf: &[u8]) -> impl Iterator<Item = (usize, usize)> + '_ {
-    let mut start = 0usize;
-    let mut done = false;
-    core::iter::from_fn(move || {
-        if done {
-            return None;
-        }
-        match buf[start..].iter().position(|&b| b == b'\n') {
-            Some(rel) => {
-                let r = (start, start + rel);
-                start += rel + 1;
-                Some(r)
-            }
-            None => {
-                done = true;
-                Some((start, buf.len()))
-            }
-        }
-    })
 }
 
 fn notes_toolbar(lang: Lang) -> [(&'static str, KeyCode); 7] {
@@ -1066,43 +1188,28 @@ fn notes_toolbar_rect(i: usize) -> Rect {
     Rect::new(16 + (i as i32) * 87, 412, 82, 26)
 }
 
-/// Inserts `data` at the end of the note, replacing the current selection if any.
-fn notes_insert(app: &mut AppState, data: &[u8]) {
-    notes_delete_selection(app);
-    let room = app.note_buf.len() - app.note_len;
-    let n = data.len().min(room);
-    app.note_buf[app.note_len..app.note_len + n].copy_from_slice(&data[..n]);
-    app.note_len += n;
-}
-
-/// Removes the selected range; returns `true` if a selection existed.
-fn notes_delete_selection(app: &mut AppState) -> bool {
-    let Some((s0, s1)) = app.note_sel.take() else {
-        return false;
-    };
-    let s1 = s1.min(app.note_len);
-    let s0 = s0.min(s1);
-    app.note_buf.copy_within(s1..app.note_len, s0);
-    app.note_len -= s1 - s0;
-    true
-}
-
 fn notes_clipboard(app: &mut AppState, desktop: &DesktopClient, key: KeyCode) {
     let lang = app.cfg.lang;
     match key {
         KeyCode::CtrlA => {
-            app.note_sel = Some((0, app.note_len));
+            app.note.select_all();
             app.note_status = tr(lang, "All selected", "Zaznaczono wszystko");
         }
         KeyCode::CtrlC => {
-            let (s0, s1) = app.note_sel.unwrap_or((0, app.note_len));
-            desktop.clipboard_set(&app.note_buf[s0.min(s1)..s1.min(app.note_len)]);
-            app.note_status = tr(lang, "Copied", "Skopiowano");
+            match app.note.selected_text() {
+                Some(t) => desktop.clipboard_set(t),
+                None => desktop.clipboard_set(app.note.text()),
+            }
+            app.note_status = if app.note.selection().is_some() {
+                tr(lang, "Copied selection", "Skopiowano zaznaczenie")
+            } else {
+                tr(lang, "Copied whole note", "Skopiowano cala notatke")
+            };
         }
         KeyCode::CtrlX => {
-            if let Some((s0, s1)) = app.note_sel {
-                desktop.clipboard_set(&app.note_buf[s0.min(s1)..s1.min(app.note_len)]);
-                notes_delete_selection(app);
+            if let Some(t) = app.note.selected_text() {
+                desktop.clipboard_set(t);
+                app.note.delete_selection();
                 app.note_status = tr(lang, "Cut", "Wycieto");
             } else {
                 app.note_status = tr(lang, "Select text first", "Najpierw zaznacz tekst");
@@ -1119,11 +1226,13 @@ fn notes_clipboard(app: &mut AppState, desktop: &DesktopClient, key: KeyCode) {
                     m += 1;
                 }
             }
-            notes_insert(app, &clean[..m]);
+            app.note.insert(&clean[..m]);
             app.note_status = tr(lang, "Pasted", "Wklejono");
         }
         _ => {}
     }
+    let visible = notes_visible_lines(app);
+    app.note.ensure_cursor_visible(visible);
 }
 
 fn render_files(c: &mut Canvas, app: &AppState, lang: Lang) {
@@ -1693,27 +1802,16 @@ fn click_to_action(app: &mut AppState, x: i32, y: i32, buttons: u8) -> ClickOutc
             if app.note_find_active && Rect::new(28, 94, (APP_W - 56) as i32, 24).contains(x, y) {
                 return ClickOutcome::None;
             }
-            if !Rect::new(16, 62, (APP_W - 32) as i32, 344).contains(x, y) {
+            if !Rect::new(16, 62, (APP_W - 32) as i32, 320).contains(x, y) {
                 return ClickOutcome::None;
             }
-            let first = notes_first_line_y(app);
-            let mut ly = first;
-            for (start, end) in note_line_ranges(&app.note_buf[..app.note_len]) {
-                if ly > NOTES_LAST_Y {
-                    break;
-                }
-                if y >= ly - 2 && y < ly - 2 + NOTES_LINE_H {
-                    // Clicking the selected line again extends the selection to the end.
-                    app.note_sel = match app.note_sel {
-                        Some((s0, s1)) if s0 == start && s1 >= end => None,
-                        _ => Some((start, (end + 1).min(app.note_len))),
-                    };
-                    app.note_status = "";
-                    return ClickOutcome::Redraw;
-                }
-                ly += NOTES_LINE_H;
-            }
-            app.note_sel = None;
+            // Press places the caret; dragging (`PointerDrag`) extends the selection from here.
+            let idx = notes_index_at(app, x, y);
+            app.note.move_to(idx, false);
+            app.note_dragging = true;
+            app.note_caret_on = true;
+            app.note_blink_ticks = 0;
+            app.note_status = "";
             ClickOutcome::Redraw
         }
         AppMode::Files => {
@@ -1784,6 +1882,7 @@ fn click_to_action(app: &mut AppState, x: i32, y: i32, buttons: u8) -> ClickOutc
                 if let Some((slider, _, _)) = settings_slider(idx) {
                     if let Some(pos) = slider.value_at(x, y) {
                         settings_set_slider(&mut app.cfg, idx, pos);
+                        app.settings_drag = Some(idx);
                         return ClickOutcome::Setting(idx);
                     }
                     return ClickOutcome::Redraw;

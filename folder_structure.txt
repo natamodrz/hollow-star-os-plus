@@ -38,7 +38,7 @@ hollow-star-os-plus/
 │   │   └── src/hid.rs        # Parser HID Report Descriptor + dekoder Boot Mouse (PointerPacket, testy hosta)
 │   ├── libdelta/             # Syscalle (svc #0), IPC, Shm, VFS API, linker dyld (.dylib) i parser Info.plist (.dkex)
 │   ├── dylibs/               # Współdzielone biblioteki dynamiczne ET_DYN ELF64 (libdelta_kit.dylib -> /system/lib/)
-│   ├── libdelta-ui/          # Współdzielona biblioteka UI: zaokrąglenia/blur/animacje (`fx.rs`), logo Bezier, Ubuntu + Monospace 8x14, kursor myszy (`cursor.rs`), tapeta/suwak/hit-test (`widgets.rs`)
+│   ├── libdelta-ui/          # Współdzielona biblioteka UI: zaokrąglenia/blur/animacje (`fx.rs`), logo Bezier, Ubuntu + Monospace 8x14, kursor myszy (`cursor.rs`), tapeta/suwak/hit-test (`widgets.rs`), edycja tekstu z kursorem i zaznaczeniem (`textedit.rs`)
 │   ├── init/                 # Pierwszy proces EL0 (rola launchd): sprawdza serwery, ładuje DeltaDiag.dkex i startuje shell.elf
 │   └── shell/                # Nadzorca sesji ładujący i podtrzymujący kompozytor z /system DeltaFS
 └── apps/

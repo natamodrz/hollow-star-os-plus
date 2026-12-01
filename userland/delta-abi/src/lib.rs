@@ -383,6 +383,12 @@ pub enum KeyCode {
     CtrlX = 22,
     /// Select all.
     CtrlA = 23,
+    /// Pointer moved while a button pressed inside the app is held (`ch` = held [`pointer_btn`]
+    /// bits, coordinates in [`DesktopPacket::arg`]). Only sent between `PointerClick` and
+    /// `PointerRelease` of the same press.
+    PointerDrag = 24,
+    /// Button released after a `PointerClick` delivered to the app (`ch` = released bits).
+    PointerRelease = 25,
 }
 
 impl KeyCode {
@@ -411,6 +417,8 @@ impl KeyCode {
             21 => Self::CtrlV,
             22 => Self::CtrlX,
             23 => Self::CtrlA,
+            24 => Self::PointerDrag,
+            25 => Self::PointerRelease,
             _ => Self::None,
         }
     }

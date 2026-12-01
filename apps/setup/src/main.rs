@@ -114,6 +114,7 @@ fn delta_main() -> usize {
             }
             Some(InputEvent::Key(k, c)) => (k, c),
             Some(InputEvent::Scroll(d)) => (if d > 0 { KeyCode::Up } else { KeyCode::Down }, 0),
+            Some(InputEvent::Drag { .. } | InputEvent::Release { .. }) => continue,
             Some(InputEvent::Click { x, y, buttons }) => {
                 if buttons & pointer_btn::LEFT == 0 {
                     continue;

@@ -11,6 +11,7 @@ pub mod fx;
 pub mod gfx;
 pub mod i18n;
 pub mod icons;
+pub mod textedit;
 pub mod ubuntu;
 pub mod widgets;
 
@@ -29,6 +30,7 @@ pub use icons::{
     IconKind, draw_battery_icon, draw_bluetooth_icon, draw_icon_2x, draw_launcher_grid_icon,
     draw_network_icon, draw_power_icon, draw_rich_icon,
 };
+pub use textedit::TextEdit;
 pub use ubuntu::{FONT_HEIGHT, MONO_WIDTH, measure_ubuntu};
 pub use widgets::{Slider, app_origin, draw_wallpaper, to_app_local};
 

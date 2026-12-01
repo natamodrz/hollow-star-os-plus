@@ -168,6 +168,7 @@ fn delta_main() -> usize {
         comp.menu_open = false;
         comp.about_open = false;
         comp.pending_app_key = None;
+        comp.app_drag_btn = 0;
 
         let Ok(child_pid) = libdelta::spawn_from_vfs("hsapp", path_str) else {
             libdelta::print_via(uart, "[el0/compositor] Failed to spawn: ");
@@ -251,8 +252,8 @@ fn delta_main() -> usize {
                             pkt.key_kind = kind as u8;
                             pkt.key_ch = ch;
                         }
-                        PollOutcome::Click(x, y, buttons) => {
-                            pkt.key_kind = KeyCode::PointerClick as u8;
+                        PollOutcome::Pointer(kind, x, y, buttons) => {
+                            pkt.key_kind = kind as u8;
                             pkt.key_ch = buttons;
                             pkt.set_pointer_xy(x, y);
                         }
@@ -377,8 +378,9 @@ fn delta_main() -> usize {
 enum PollOutcome {
     None,
     Key(KeyCode, u8),
-    /// Pointer press forwarded to the app: `(x, y, pointer_btn bits)`.
-    Click(u32, u32, u8),
+    /// Pointer event forwarded to the app: `(PointerClick | PointerDrag | PointerRelease, x, y,
+    /// pointer_btn bits)`.
+    Pointer(KeyCode, u32, u32, u8),
     SwitchApp(&'static str, u64),
     Power(bool),
 }
@@ -406,6 +408,8 @@ struct CompositorState {
     cursor: CursorSprite,
     /// Becomes `true` after the first pointer report: the cursor stays hidden for keyboard-only setups.
     pointer_seen: bool,
+    /// Buttons whose press was delivered to the app: drags / releases are forwarded until released.
+    app_drag_btn: u8,
 }
 
 impl CompositorState {
@@ -440,6 +444,7 @@ impl CompositorState {
             pointer: PointerTracker::new((fb_w / 2) as i32, (fb_h / 2) as i32),
             cursor: CursorSprite::new(),
             pointer_seen: false,
+            app_drag_btn: 0,
         }
     }
 
@@ -1315,8 +1320,32 @@ impl CompositorState {
         }
 
         let (x, y) = (self.pointer.x, self.pointer.y);
+        if self.app_drag_btn != 0 {
+            let released = upd.released & self.app_drag_btn;
+            if released != 0 {
+                self.app_drag_btn &= !released;
+                return Some(PollOutcome::Pointer(
+                    KeyCode::PointerRelease,
+                    x as u32,
+                    y as u32,
+                    released,
+                ));
+            }
+            if upd.moved && upd.pressed == 0 {
+                return Some(PollOutcome::Pointer(
+                    KeyCode::PointerDrag,
+                    x as u32,
+                    y as u32,
+                    self.app_drag_btn,
+                ));
+            }
+        }
         if upd.pressed & pointer_btn::LEFT != 0 {
-            return Some(self.handle_left_click(fb_canvas, child_shm, x, y));
+            let outcome = self.handle_left_click(fb_canvas, child_shm, x, y);
+            if matches!(outcome, PollOutcome::Pointer(..)) {
+                self.app_drag_btn |= pointer_btn::LEFT;
+            }
+            return Some(outcome);
         }
         if upd.pressed & (pointer_btn::RIGHT | pointer_btn::MIDDLE) != 0 {
             if self.help_open || self.about_open || self.menu_open {
@@ -1326,10 +1355,13 @@ impl CompositorState {
                 self.composite_and_present(fb_canvas, child_shm);
                 return Some(PollOutcome::None);
             }
-            return Some(PollOutcome::Click(
+            let btn = upd.pressed & (pointer_btn::RIGHT | pointer_btn::MIDDLE);
+            self.app_drag_btn |= btn;
+            return Some(PollOutcome::Pointer(
+                KeyCode::PointerClick,
                 x as u32,
                 y as u32,
-                upd.pressed & (pointer_btn::RIGHT | pointer_btn::MIDDLE),
+                btn,
             ));
         }
         if upd.wheel != 0 {
@@ -1390,7 +1422,7 @@ impl CompositorState {
             // Status area (clock / battery / network) is informational for now.
             return PollOutcome::None;
         }
-        PollOutcome::Click(x as u32, y as u32, pointer_btn::LEFT)
+        PollOutcome::Pointer(KeyCode::PointerClick, x as u32, y as u32, pointer_btn::LEFT)
     }
 
     fn poll_raw_key(&mut self) -> Option<(KeyCode, u8)> {

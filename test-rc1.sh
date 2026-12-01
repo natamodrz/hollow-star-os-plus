@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Hollow Star OS+ v0.7.1-rc.3 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
+# Hollow Star OS+ v0.7.2-rc.3 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
 # Usage:
 #   ./test-rc1.sh [--auto]   Non-blocking automated E2E verification (QMP screendump + USB-HID + UART + Audio + DeltaFS)
 #   ./test-rc1.sh --gui      Interactive QEMU Cocoa/GUI window with CoreAudio, USB keyboard + tablet & user-net
@@ -61,6 +61,9 @@ from pathlib import Path
 qmp_sock = Path("target/rc1-qmp.sock")
 ppm_notes_empty = Path("target/rc1-notes-empty.ppm")
 ppm_notes = Path("target/rc1-notes.ppm")
+ppm_notes_sel = Path("target/rc1-notes-select.ppm")
+png_notes_sel = Path("target/rc1-notes-select.png")
+ppm_notes_cut = Path("target/rc1-notes-cut.ppm")
 png_notes = Path("target/rc1-notes.png")
 ppm_settings = Path("target/rc1-settings.ppm")
 png_settings = Path("target/rc1-settings.png")
@@ -75,7 +78,7 @@ png_terminal = Path("target/rc1-terminal.png")
 wav_path = Path("target/rc1-audio.wav")
 log_path = Path("target/rc1-smoke.log")
 
-for p in (qmp_sock, ppm_notes_empty, ppm_notes, png_notes, ppm_settings, png_settings,
+for p in (qmp_sock, ppm_notes_empty, ppm_notes, png_notes, ppm_notes_sel, png_notes_sel, ppm_notes_cut, ppm_settings, png_settings,
           ppm_settings_noblur, png_settings_noblur, ppm_desktop, png_desktop, ppm_launcher, png_launcher, ppm_terminal, png_terminal, wav_path, log_path):
     if p.exists():
         p.unlink()
@@ -147,6 +150,12 @@ def mouse_move(x: int, y: int, delay: float = 0.3):
     ]}})
     time.sleep(delay)
 
+def mouse_button(down: bool, button: str = "left", delay: float = 0.3):
+    qmp_cmd({"execute": "input-send-event", "arguments": {"events": [
+        {"type": "btn", "data": {"down": down, "button": button}},
+    ]}})
+    time.sleep(delay)
+
 def mouse_click(button: str = "left", delay: float = 0.5):
     for down in (True, False):
         qmp_cmd({"execute": "input-send-event", "arguments": {"events": [
@@ -198,6 +207,18 @@ send_ctrl("n", 0.5)
 screendump(ppm_notes_empty)
 send_ctrl("v", 0.6)
 screendump(ppm_notes)
+
+# 4b. Text caret + mouse drag selection: drag across the first line, then Ctrl+X cuts it.
+NOTE_LINE0_Y = 32 + 100 + 6
+mouse_move(29, NOTE_LINE0_Y, 0.4)
+mouse_button(True)
+for x in (80, 140, 200):
+    mouse_move(x, NOTE_LINE0_Y, 0.25)
+mouse_button(False, delay=0.4)
+mouse_move(600, 470, 0.4)
+screendump(ppm_notes_sel)
+send_ctrl("x", 0.5)
+screendump(ppm_notes_cut)
 send_usb_key("esc", 0.6)
 
 # 5. Settings ('8'): frosted panels at default blur, then click the Blur slider to 0 (mouse).
@@ -236,6 +257,7 @@ def convert_ppm_to_png(ppm: Path, png: Path) -> int:
 
 px_desktop = convert_ppm_to_png(ppm_desktop, png_desktop)
 convert_ppm_to_png(ppm_notes, png_notes)
+convert_ppm_to_png(ppm_notes_sel, png_notes_sel)
 convert_ppm_to_png(ppm_settings, png_settings)
 convert_ppm_to_png(ppm_settings_noblur, png_settings_noblur)
 px_launcher = convert_ppm_to_png(ppm_launcher, png_launcher)
@@ -259,6 +281,14 @@ def region_diff(a: Path, b: Path, x0: int, x1: int, y0: int, y1: int, step: int 
     pts = [(x, y) for x in range(x0, x1, step) for y in range(y0, y1, step)]
     return sum(1 for (x, y) in pts if ppm_pixel(a, x, y) != ppm_pixel(b, x, y)) / len(pts)
 
+def selection_visible(ppm: Path) -> bool:
+    if not ppm.exists():
+        return False
+    sel = (0x35, 0x4A, 0x6E)
+    hits = sum(1 for x in range(30, 200, 2) for y in range(NOTE_LINE0_Y - 6, NOTE_LINE0_Y + 10, 2)
+               if ppm_pixel(ppm, x, y) == sel)
+    return hits > 40
+
 def start_window_opened() -> bool:
     # The centered Start window covers the screen center; the desktop shot (before click) does not.
     region = [(x, y) for x in range(200, 440, 16) for y in range(160, 300, 16)]
@@ -276,6 +306,10 @@ checks = {
         and start_window_opened()
     ),
     "Clipboard (Notes Ctrl+A/C/N/V)": region_diff(ppm_notes_empty, ppm_notes, 28, 600, 132, 380) > 0.02,
+    "Notes caret + drag select + Ctrl+X": (
+        selection_visible(ppm_notes_sel)
+        and region_diff(ppm_notes_sel, ppm_notes_cut, 28, 600, 128, 150, 3) > 0.05
+    ),
     "Settings Blur slider (mouse)": region_diff(ppm_settings, ppm_settings_noblur, 40, 600, 104, 400) > 0.05,
     "Audio RT (Priority 110 + WAV)": "[el0/drv-audio] Real-Time Audio server online (EL0, Priority 110" in out_text and wav_path.exists(),
     "Network Device (QEMU usb-net + kernel)": "KERNEL PANIC" not in out_text and "panicked at" not in out_text,
@@ -297,7 +331,7 @@ for name, ok in checks.items():
 print(f"[RC] Desktop shot  : {png_desktop} ({px_desktop} px, cursor={cursor_visible(ppm_desktop)})")
 print(f"[RC] Launcher shot : {png_launcher} ({px_launcher} px)")
 print(f"[RC] Terminal shot : {png_terminal} ({px_terminal} px)")
-print(f"[RC] Notes shot    : {png_notes}")
+print(f"[RC] Notes shots   : {png_notes} / {png_notes_sel}")
 print(f"[RC] Settings shots: {png_settings} / {png_settings_noblur}")
 print(f"[RC] Serial log    : {log_path}")
 if failed:
