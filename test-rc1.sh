@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Hollow Star OS+ v0.7.11-rc.3 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
+# Hollow Star OS+ v0.7.12-rc.3 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
 # Usage:
 #   ./test-rc1.sh [--auto]   Non-blocking automated E2E verification (QMP screendump + USB-HID + UART + Audio + DeltaFS)
 #   ./test-rc1.sh --gui      Interactive QEMU Cocoa/GUI window with CoreAudio, USB keyboard + tablet & user-net
@@ -224,7 +224,7 @@ send_usb_key("esc", 0.6)
 # 5. Settings ('8'): frosted panels at default blur, then click the Blur slider to 0 (mouse).
 send_usb_key("8", 0.9)
 screendump(ppm_settings)
-BLUR_SLIDER_Y = 32 + 70 + 5 * 54 + (46 - 14) // 2 + 7
+BLUR_SLIDER_Y = 32 + 64 + 5 * 42 + (36 - 14) // 2 + 7
 mouse_move(330, BLUR_SLIDER_Y, 0.4)
 mouse_click("left", 0.8)
 mouse_move(600, 470, 0.4)  # park the cursor away from the compared region
@@ -270,7 +270,8 @@ def ppm_pixel(ppm: Path, x: int, y: int):
 def cursor_visible(ppm: Path) -> bool:
     if not ppm.exists():
         return False
-    fill = (0xF4, 0xF1, 0xE8)
+    # Default cursor style = system accent (amber scheme ACCENT_YELLOW 0xF4B41A).
+    fill = (0xF4, 0xB4, 0x1A)
     return ppm_pixel(ppm, CURSOR_X, CURSOR_Y) == (0x05, 0x08, 0x11) and any(
         ppm_pixel(ppm, CURSOR_X + dx, CURSOR_Y + dy) == fill for dx in range(1, 8) for dy in range(4, 12)
     )

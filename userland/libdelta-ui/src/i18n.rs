@@ -35,6 +35,10 @@ pub struct OsConfig {
     pub high_score_race: u32,
     /// Frosted-glass blur strength (`0` = off .. [`BLUR_MAX`]), set by the Settings slider.
     pub blur: u8,
+    /// System colour scheme index (`theme::SCHEMES`, `0` = classic amber).
+    pub accent: u8,
+    /// Mouse cursor colour index (`theme::CURSOR_STYLES`, `0` = system accent).
+    pub cursor: u8,
 }
 
 /// Maximum frosted blur strength (box-blur radius in pixels).
@@ -62,6 +66,8 @@ impl OsConfig {
             high_score_tetris: 0,
             high_score_race: 0,
             blur: BLUR_DEFAULT,
+            accent: 0,
+            cursor: 0,
         }
     }
 
@@ -95,10 +101,22 @@ impl OsConfig {
                     "hs_tetris" => self.high_score_tetris = parse_u32(v.trim()),
                     "hs_race" => self.high_score_race = parse_u32(v.trim()),
                     "blur" => self.blur = parse_u32(v.trim()).min(u32::from(BLUR_MAX)) as u8,
+                    "accent" => {
+                        self.accent = parse_u32(v.trim())
+                            .min(u32::from(crate::theme::SCHEME_COUNT - 1))
+                            as u8;
+                    }
+                    "cursor" => {
+                        self.cursor = parse_u32(v.trim())
+                            .min(u32::from(crate::theme::CURSOR_STYLE_COUNT - 1))
+                            as u8;
+                    }
                     _ => {}
                 }
             }
         }
+        // Every process that loads the configuration draws with the chosen colour scheme.
+        crate::theme::set_scheme(self.accent);
         if !DISPLAY_MODES.contains(&(self.res_w, self.res_h)) {
             self.res_w = 640;
             self.res_h = 480;
@@ -147,6 +165,10 @@ impl OsConfig {
         fmt.u32(self.high_score_race);
         fmt.str("\nblur=");
         fmt.u32(u32::from(self.blur));
+        fmt.str("\naccent=");
+        fmt.u32(u32::from(self.accent));
+        fmt.str("\ncursor=");
+        fmt.u32(u32::from(self.cursor));
         fmt.str("\n");
         let _ = libdelta::vfs_write_file(vfs, "/user/config/os.cfg", fmt.as_bytes());
     }

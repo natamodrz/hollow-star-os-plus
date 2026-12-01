@@ -41,6 +41,8 @@ const SHAPE: [&[u8; CURSOR_W]; CURSOR_H] = [
 pub struct CursorSprite {
     saved: [u32; CURSOR_W * CURSOR_H],
     drawn_at: Option<(i32, i32)>,
+    /// `(outline, fill, tip)` colours.
+    colors: (u32, u32, u32),
 }
 
 impl Default for CursorSprite {
@@ -54,7 +56,14 @@ impl CursorSprite {
         Self {
             saved: [0; CURSOR_W * CURSOR_H],
             drawn_at: None,
+            colors: (OUTLINE, FILL, TIP),
         }
+    }
+
+    /// Sets the `(outline, fill, tip)` colours used from the next [`Self::draw`]
+    /// (see `theme::cursor_colors`).
+    pub fn set_colors(&mut self, colors: (u32, u32, u32)) {
+        self.colors = colors;
     }
 
     /// Screen rectangle `(x, y, w, h)` covered by the drawn cursor, if any.
@@ -112,10 +121,11 @@ impl CursorSprite {
                 }
                 let idx = (y * w + x) as usize;
                 self.saved[row * CURSOR_W + col] = px[idx];
+                let (outline, fill, tip) = self.colors;
                 px[idx] = match b {
-                    b'#' => OUTLINE,
-                    b'*' => TIP,
-                    _ => FILL,
+                    b'#' => outline,
+                    b'*' => tip,
+                    _ => fill,
                 };
             }
         }

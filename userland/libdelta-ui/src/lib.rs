@@ -12,6 +12,7 @@ pub mod gfx;
 pub mod i18n;
 pub mod icons;
 pub mod textedit;
+pub mod theme;
 pub mod ubuntu;
 pub mod widgets;
 

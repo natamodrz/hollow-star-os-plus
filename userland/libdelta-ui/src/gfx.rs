@@ -146,11 +146,13 @@ impl Canvas {
     }
 
     pub fn clear(&mut self, color: u32) {
+        let color = crate::theme::map(color);
         self.buf.fill(color);
     }
 
     #[inline]
     pub fn put_px(&mut self, x: i32, y: i32, color: u32) {
+        let color = crate::theme::map(color);
         let gx = x + self.ox;
         let gy = y + self.oy;
         if gx >= 0 && gy >= 0 && (gx as usize) < self.width && (gy as usize) < self.height {
@@ -160,6 +162,7 @@ impl Canvas {
 
     #[inline]
     pub fn put_px_alpha(&mut self, x: i32, y: i32, color: u32, alpha: u8) {
+        let color = crate::theme::map(color);
         let gx = x + self.ox;
         let gy = y + self.oy;
         if gx >= 0 && gy >= 0 && (gx as usize) < self.width && (gy as usize) < self.height {
@@ -169,6 +172,7 @@ impl Canvas {
     }
 
     pub fn fill_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, alpha: u8) {
+        let color = crate::theme::map(color);
         let x0 = (x + self.ox).max(0) as usize;
         let y0 = (y + self.oy).max(0) as usize;
         let x1 = (x + self.ox + w).min(self.width as i32).max(0) as usize;
@@ -185,6 +189,7 @@ impl Canvas {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+        let color = crate::theme::map(color);
         let x0 = (x + self.ox).max(0) as usize;
         let y0 = (y + self.oy).max(0) as usize;
         let x1 = (x + self.ox + w).min(self.width as i32).max(0) as usize;
@@ -222,6 +227,9 @@ impl Canvas {
         border_a: u32,
         border_b: u32,
     ) {
+        let fill = crate::theme::map(fill);
+        let border_a = crate::theme::map(border_a);
+        let border_b = crate::theme::map(border_b);
         if w <= 0 || h <= 0 {
             return;
         }
@@ -276,6 +284,8 @@ impl Canvas {
 
     /// Draws a horizontal linear gradient bar between `c0` and `c1`.
     pub fn fill_gradient_h(&mut self, x: i32, y: i32, w: i32, h: i32, c0: u32, c1: u32) {
+        let c0 = crate::theme::map(c0);
+        let c1 = crate::theme::map(c1);
         if w <= 0 || h <= 0 {
             return;
         }
@@ -289,6 +299,8 @@ impl Canvas {
 
     /// Draws a vertical linear gradient box between `c0` (top) and `c1` (bottom).
     pub fn fill_gradient_v(&mut self, x: i32, y: i32, w: i32, h: i32, c0: u32, c1: u32) {
+        let c0 = crate::theme::map(c0);
+        let c1 = crate::theme::map(c1);
         if w <= 0 || h <= 0 {
             return;
         }
@@ -314,6 +326,10 @@ impl Canvas {
         border_a: u32,
         border_b: u32,
     ) {
+        let fill_top = crate::theme::map(fill_top);
+        let fill_bot = crate::theme::map(fill_bot);
+        let border_a = crate::theme::map(border_a);
+        let border_b = crate::theme::map(border_b);
         if w <= 0 || h <= 0 {
             return;
         }
@@ -368,6 +384,7 @@ impl Canvas {
         alpha: u8,
         scratch: &mut [u32],
     ) {
+        let tint = crate::theme::map(tint);
         let shifted = Rect::new(rect.x + self.ox, rect.y + self.oy, rect.w, rect.h);
         blur_tinted_panel(
             self.buf,
@@ -394,6 +411,9 @@ impl Canvas {
         border_b: u32,
         scratch: &mut [u32],
     ) {
+        let tint = crate::theme::map(tint);
+        let border_a = crate::theme::map(border_a);
+        let border_b = crate::theme::map(border_b);
         let shifted = Rect::new(rect.x + self.ox, rect.y + self.oy, rect.w, rect.h);
         blur_rounded_panel(
             self.buf,
@@ -441,6 +461,9 @@ impl Canvas {
 
     /// Draws the concave-arc Hollow Star logo with an explicit two-color gradient.
     pub fn draw_arc_star(&mut self, cx: i32, cy: i32, r_outer: i32, color_a: u32, color_b: u32) {
+        // Map before interpolating: gradient steps are no longer exact accent constants.
+        let color_a = crate::theme::map(color_a);
+        let color_b = crate::theme::map(color_b);
         if r_outer <= 2 {
             return;
         }

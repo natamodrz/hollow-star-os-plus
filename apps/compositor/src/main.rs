@@ -141,6 +141,7 @@ fn delta_main() -> usize {
 
     let blur_shm = libdelta::shm_create(fb_bytes).ok();
     let mut comp = CompositorState::new(fb_port, fb_shm_id, init_w, init_h, cfg, caps, blur_shm);
+    comp.apply_cursor_colors();
 
     play_boot_chime(audio, comp.cfg.volume, comp.cfg.audio_route);
     comp.animate_boot_logo(&mut fb_canvas);
@@ -280,6 +281,7 @@ fn delta_main() -> usize {
                 }
                 MSG_DESKTOP_REFRESH_CFG => {
                     comp.cfg.load_from_vfs(vfs);
+                    comp.apply_cursor_colors();
                     comp.composite_and_present(&mut fb_canvas, child_shm);
                     reply_pkt_fn(msg.reply_port, &DesktopPacket::empty());
                 }
@@ -371,6 +373,7 @@ fn delta_main() -> usize {
         }
         let _ = libdelta::wait_pid(child_pid);
         comp.cfg.load_from_vfs(vfs);
+        comp.apply_cursor_colors();
         current_exec = next_exec;
         current_len = next_len;
         current_arg = next_arg;
@@ -849,6 +852,12 @@ impl CompositorState {
             sleep_ms(120);
             libdelta::shutdown();
         }
+    }
+
+    /// Applies the configured cursor colour (system accent / white / black / cyan).
+    fn apply_cursor_colors(&mut self) {
+        self.cursor
+            .set_colors(libdelta_ui::theme::cursor_colors(self.cfg.cursor));
     }
 
     /// Partial present of app damage `(x, y, w, h)`: copies only that rectangle from the app

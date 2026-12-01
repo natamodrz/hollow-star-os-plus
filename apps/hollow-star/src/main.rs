@@ -28,14 +28,14 @@ use libdelta_ui::gfx::{
 };
 use libdelta_ui::{
     APP_LAYOUT_H, ArcSharpStyle, BLUR_MAX, BufWriter, DISPLAY_MODES, DesktopClient, InputEvent,
-    Lang, OsConfig, Rect, Slider, TextEdit, app_origin, draw_wallpaper, measure_ubuntu,
+    Lang, OsConfig, Rect, Slider, TextEdit, app_origin, draw_wallpaper, measure_ubuntu, theme,
     to_app_local, tr, wireless_enabled,
 };
 
-const SETTINGS_ROWS: usize = 6;
-const SET_ROW_Y: i32 = 70;
-const SET_ROW_STEP: i32 = 54;
-const SET_ROW_H: i32 = 46;
+const SETTINGS_ROWS: usize = 8;
+const SET_ROW_Y: i32 = 64;
+const SET_ROW_STEP: i32 = 42;
+const SET_ROW_H: i32 = 36;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AppMode {
@@ -808,6 +808,14 @@ fn adjust_setting(cfg: &mut OsConfig, sel: usize, delta: i32) {
             let b = i32::from(cfg.blur) + delta;
             cfg.blur = b.clamp(0, i32::from(BLUR_MAX)) as u8;
         }
+        6 => {
+            let n = i32::from(theme::SCHEME_COUNT);
+            cfg.accent = (i32::from(cfg.accent) + delta).rem_euclid(n) as u8;
+        }
+        7 => {
+            let n = i32::from(theme::CURSOR_STYLE_COUNT);
+            cfg.cursor = (i32::from(cfg.cursor) + delta).rem_euclid(n) as u8;
+        }
         _ => {
             let cur = DISPLAY_MODES
                 .iter()
@@ -832,6 +840,8 @@ fn apply_setting_change(app: &mut AppState, desktop: &mut DesktopClient, sel: us
             let _ = desktop.set_resolution(u32::from(app.cfg.res_w), u32::from(app.cfg.res_h));
         }
         5 => desktop.set_frost(app.cfg.blur),
+        // The compositor reloads `os.cfg` (Topbar + cursor) on `notify_config_updated`.
+        6 => theme::set_scheme(app.cfg.accent),
         _ => {}
     }
     desktop.notify_config_updated();
@@ -1744,6 +1754,14 @@ fn render_settings(c: &mut Canvas, app: &AppState, lang: Lang) {
             tr(lang, "Blur (Frosted Glass)", "Rozmycie (Blur)"),
             blw.as_str(),
         ),
+        (
+            tr(lang, "Color Scheme", "Kolorystyka systemu"),
+            theme::scheme_name(app.cfg.accent, lang),
+        ),
+        (
+            tr(lang, "Cursor Color", "Kolor kursora"),
+            theme::cursor_style_name(app.cfg.cursor, lang),
+        ),
     ];
 
     for (idx, (label, val)) in rows.iter().enumerate() {
@@ -1758,15 +1776,27 @@ fn render_settings(c: &mut Canvas, app: &AppState, lang: Lang) {
             PANEL,
             if sel { ACCENT } else { BORDER },
         );
-        c.draw_text(56, r.y + 15, label, if sel { ACCENT } else { TEXT });
+        let ty = r.y + (SET_ROW_H - 14) / 2 - 1;
+        c.draw_text(56, ty, label, if sel { ACCENT } else { TEXT });
         if let Some((slider, _, _)) = settings_slider(idx) {
             slider.draw(c, settings_slider_pos(&app.cfg, idx), sel);
-            c.draw_text_right(r.x + r.w - 16, r.y + 15, val, OK_GREEN);
+            c.draw_text_right(r.x + r.w - 16, ty, val, OK_GREEN);
         } else {
             let (lt, gt) = settings_arrow_rects(idx);
             draw_button(c, lt, "<", false);
             draw_button(c, gt, ">", false);
-            c.draw_text_centered((lt.x + lt.w + gt.x) / 2, r.y + 15, val, OK_GREEN, 1);
+            c.draw_text_centered((lt.x + lt.w + gt.x) / 2, ty, val, OK_GREEN, 1);
+            // Colour swatch for the scheme / cursor rows.
+            let swatch = match idx {
+                6 => Some(theme::SCHEMES[usize::from(app.cfg.accent)].primary),
+                7 => Some(theme::cursor_colors(app.cfg.cursor).1),
+                _ => None,
+            };
+            if let Some(col) = swatch {
+                let sx = lt.x + lt.w + 10;
+                c.fill_rect(sx, r.y + (SET_ROW_H - 14) / 2, 14, 14, col);
+                c.draw_rect(sx, r.y + (SET_ROW_H - 14) / 2, 14, 14, BORDER);
+            }
         }
     }
 
@@ -1916,7 +1946,7 @@ fn click_to_action(app: &mut AppState, x: i32, y: i32, buttons: u8) -> ClickOutc
                 if lt.contains(x, y) {
                     return ClickOutcome::Key(KeyCode::Left, 0);
                 }
-                if gt.contains(x, y) || idx != 4 {
+                if gt.contains(x, y) || !matches!(idx, 4 | 6 | 7) {
                     // Clicking a two-state row (language / audio route) toggles it.
                     return ClickOutcome::Key(KeyCode::Right, 0);
                 }

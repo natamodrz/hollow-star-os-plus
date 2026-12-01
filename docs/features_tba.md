@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.11-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.12-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -29,6 +29,7 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 | **TBA-10** | **SDK & Chroniony Hasłem Debugger przez Ethernet (macOS/Linux)** | Planowany | Tworzenie, zdalne wdrażanie i debugowanie aplikacji w układzie `Host SDK (Linux/macOS) <--Ethernet--> Hollow Star OS`, z **logowaniem hasłem administratora** i podglądem procesów/`.dkex`/`.dylib`/RAM/CPU/dysku |
 | **TBA-11** | **Human-Readable & Maintainable Legacy Refactor** | Planowany | Refaktoryzacja jądra i userlandu pod czytelność dla człowieka (moduły, docstrings, diagramy, eliminacja długich plików i magicznych stałych) dla wieloletniego utrzymania bez AI |
 | **TBA-12** | **Aktualizacje OTA** *(Over-The-Air)* | Planowany | Bezpieczne aktualizacje jądra, `/system` i aplikacji przez sieć (Wi-Fi/Ethernet) z podpisami **Guardian** i atomowym rollbackiem w razie błędu rozruchu |
+| **TBA-13** | **Kompozycje systemu** *(motywy jak w Windows 7)* | Planowany | Pakiety `.hstheme` (tapeta, schemat akcentu, kolory paneli, rozmycie, kursor, dźwięki) wybierane w Personalizacji z podglądem; fundament: schematy kolorów i kolor kursora z `v0.7.12-rc.3` |
 
 ---
 
@@ -84,7 +85,11 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
     - **wyciek pamięci współdzielonej:** zakończony proces nie zwalniał regionów `shm` (tablica 24 regionów) — `shm::release_process` przy `Exit`;
     - **gra:** klatki gry prezentują tylko obszar aplikacji (`present_rect`), bez rozmytego Topbara i pełnej klatki co 24 ms.
     - Sprawdzone w QEMU: 3× gra → `F2` → *Return to Desktop* → pulpit i kolejne aplikacje działają.
-  - ⏳ Potwierdzenie na RPi 3B: płynność w grze i brak zawieszeń (`bug-no6`, `bug-no7`).
+  - ✅ **Potwierdzone na RPi 3B (`v0.7.11`):** płynność i brak zawieszeń — `bug-no6`, `bug-no7` przeniesione do `resolved/`.
+- **Postęp `v0.7.12-rc.3` (`2026-12-01`, zmiana `PATCH`, prośba użytkownika):**
+  - ✅ Kursor rysowany kolorem systemu zamiast stałego bursztynu/czerwieni; w Ustawieniach są dwa nowe wiersze: **Kolorystyka systemu** (6 schematów akcentu) i **Kolor kursora** (kolor systemu / biały / czarny / turkusowy), z próbką koloru, zapisywane w `os.cfg` (`accent=`, `cursor=`).
+  - ✅ `libdelta_ui::theme`: podmiana `ACCENT_YELLOW` / `ACCENT_AMBER` / `ACCENT_GOLD_DIM` w prymitywach `Canvas` (bez zmian w aplikacjach); kompozytor przeładowuje kolor kursora po zmianie ustawień.
+  - ⏳ Pełne kompozycje w stylu Windows 7 → **TBA-13**.
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 
@@ -284,3 +289,23 @@ Mechanizm bezpiecznych aktualizacji systemu i aplikacji przez sieć (Ethernet / 
   - Atomowa podmiana plików (kopia zapasowa poprzedniego jądra `kernel8.bak` / migawka lub slot A/B na `/boot` i `/system`) z automatycznym powrotem (rollback) do poprzedniej wersji, jeśli nowy system nie przejdzie self-checku po restarcie.
 - **Kryterium akceptacji:**
   - System pobiera podpisaną testową aktualizację OTA po sieci, weryfikuje podpis w Guardianie, aktualizuje wersję z zachowaniem danych w `/user`, a niepodpisana paczka jest odrzucana bez modyfikacji `/boot` ani `/system`.
+
+---
+
+### TBA-13 — **Kompozycje systemu** (motywy w stylu Windows 7) *(Planowany)*
+Pełne kompozycje wizualne nad schematami kolorów z `v0.7.12-rc.3`. Kompozycja to zapisany zestaw: tapeta, schemat akcentu, przezroczystość/rozmycie, kursor i dźwięki. Użytkownik wybiera go jednym kliknięciem, jak w panelu „Personalizacja” Windows 7.
+
+- **Już wdrożone (fundament, `v0.7.12-rc.3`):**
+  - Schematy kolorów akcentu (`libdelta_ui::theme::SCHEMES`: Bursztyn, Niebieski, Szmaragd, Karmazyn, Fiolet, Morski), podmieniane w prymitywach `Canvas` bez zmian w aplikacjach (`os.cfg` `accent=`).
+  - Kolor kursora: kolor systemu / biały / czarny / turkusowy (`os.cfg` `cursor=`).
+- **Format kompozycji (`.hstheme`):**
+  - Katalog `/system/Themes/<Nazwa>.hstheme/` (systemowe) i `/user/Themes/` (własne) z plikiem `theme.cfg`, w którym są: nazwa (EN/PL), schemat akcentu lub własne kolory `primary/light/dim`, kolory paneli (`PANEL`, `PANEL_ALT`, `BORDER`, `BG`), siła rozmycia, styl kursora i opcjonalna tapeta (BMP/raw z `DeltaFS`).
+  - Wbudowane kompozycje, np. *Hollow Star* (domyślna), *Aero Blue*, *Midnight*, *Forest*, *High Contrast* (dostępność).
+- **Personalizacja (nowa karta w Ustawieniach lub osobna `Personalize.hsapp`):**
+  - Siatka miniatur kompozycji z podglądem na żywo, a pod nią szybkie skróty: tapeta, kolor (z suwakiem intensywności / przezroczystości jak w Windows 7), kursor, dźwięki.
+  - „Zapisz jako kompozycję” zapisuje bieżące ustawienia do `/user/Themes/`.
+- **Rozszerzenie palety w runtime:**
+  - Mapowanie w `theme::map` rozszerzone z akcentu na kolory paneli i tła; tapeta wczytywana przez `draw_wallpaper` z pliku kompozycji (z cache w `shm`).
+  - Zestawy kursorów (kształt + kolory) oraz dźwięki systemowe przez `svc.audio`.
+- **Kryterium akceptacji:**
+  - Przełączenie kompozycji w Personalizacji zmienia od razu Topbar, Dock, Start, wszystkie `.hsapp` i kursor; kompozycja zapisana przez użytkownika przetrwa restart; `./delta.sh ci` i `test-rc1.sh` przechodzą (zrzuty dwóch różnych kompozycji).
