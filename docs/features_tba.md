@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.12-rc.4`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.13-rc.4`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -91,6 +91,10 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
   - ✅ Kursor rysowany kolorem systemu zamiast stałego bursztynu/czerwieni; w Ustawieniach są dwa nowe wiersze: **Kolorystyka systemu** (6 schematów akcentu) i **Kolor kursora** (kolor systemu / biały / czarny / turkusowy), z próbką koloru, zapisywane w `os.cfg` (`accent=`, `cursor=`).
   - ✅ `libdelta_ui::theme`: podmiana `ACCENT_YELLOW` / `ACCENT_AMBER` / `ACCENT_GOLD_DIM` w prymitywach `Canvas` (bez zmian w aplikacjach); kompozytor przeładowuje kolor kursora po zmianie ustawień.
   - ⏳ Pełne kompozycje w stylu Windows 7 → **TBA-13**.
+- **Postęp `v0.7.13-rc.4` (`2026-12-01`, zmiana `PATCH`, prośby użytkownika):**
+  - ✅ Kursor: domyślnie znów biała strzałka z ciemnym obrysem; kolor systemu ma tylko akcentowy czubek (dawniej bursztynowy, na monitorze wyglądał na czerwony). Wypełnienie kolorem systemu to teraz druga opcja w Ustawieniach.
+  - ✅ **Eksplorator plików naprawiony i przebudowany w stylu Windows** (`apps/hollow-star/src/files.rs`). Pliki nie były widoczne, bo z linii `[DIR]  user/` brano nazwę `"[DIR]"`, więc nie dało się wejść do żadnego folderu. Teraz jest pasek narzędzi z historią, okruszki adresu, panel nawigacji, widok szczegółów z ikonami, panel podglądu i pasek stanu. Dwuklik otwiera foldery, aplikacje `.hsapp` i pliki tekstowe (w Notatkach, które obsługują teraz dowolną ścieżkę pliku).
+  - ✅ `./delta.sh smoke` / `ci` i `./test-rc1.sh --auto` usuwają `target/sdcard.img` po testach (`KEEP_SD_IMG=1` zostawia obraz).
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 

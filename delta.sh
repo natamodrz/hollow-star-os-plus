@@ -156,8 +156,16 @@ cmd_gdb() {
     -s -S
 }
 
+# Removes the generated test SD card image after automated tests (KEEP_SD_IMG=1 keeps it).
+cleanup_sd_img() {
+  if [ "${KEEP_SD_IMG:-0}" != "1" ]; then
+    rm -f "$SD_IMG"
+  fi
+}
+
 cmd_smoke() {
   cmd_build
+  trap cleanup_sd_img EXIT
   if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
     err "Brak qemu-system-aarch64. Zainstaluj: brew install qemu"
     exit 1

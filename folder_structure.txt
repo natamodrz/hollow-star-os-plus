@@ -47,5 +47,5 @@ hollow-star-os-plus/
     ├── setup/                # Kreator pierwszej konfiguracji (Setup.hsapp/)
     ├── launcher/             # Pełnoekranowy launcher Cyberdeck / DIY PDA (Launcher.hsapp/)
     ├── terminal/             # Graficzny emulator terminala 8x14 monospace (Terminal.hsapp/)
-    ├── hollow-star/          # Zestaw aplikacji systemowych: SysInfo/Notes/Files/Media/Calc/Games/Settings (Apps.hsapp/)
+    ├── hollow-star/          # Zestaw aplikacji systemowych: SysInfo/Notes/Files/Media/Calc/Games/Settings (Apps.hsapp/); eksplorator plików w stylu Windows w `src/files.rs`
     └── hello/                # Przykładowa aplikacja paczkowana jako Hello.hsapp/ (Assets/, exec, icon.png)

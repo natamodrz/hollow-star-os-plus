@@ -68,10 +68,11 @@ pub const SCHEMES: [AccentScheme; 6] = [
 
 pub const SCHEME_COUNT: u8 = SCHEMES.len() as u8;
 
-/// Mouse cursor colour choices (index stored as `cursor=` in `os.cfg`).
+/// Mouse cursor colour choices (index stored as `cursor=` in `os.cfg`; `0` = white arrow with
+/// a system-accent tip).
 pub const CURSOR_STYLES: [(&str, &str); 4] = [
+    ("White + accent tip", "Bialy + akcent"),
     ("System accent", "Kolor systemu"),
-    ("White", "Bialy"),
     ("Black", "Czarny"),
     ("Cyan", "Turkusowy"),
 ];
@@ -130,10 +131,11 @@ pub fn map(c: u32) -> u32 {
 pub fn cursor_colors(style: u8) -> (u32, u32, u32) {
     let s = scheme();
     match style {
-        1 => (0x0005_0811, 0x00F4_F1E8, s.primary),
+        // Default: classic white arrow, only the accent tip follows the colour scheme.
+        1 => (0x0005_0811, s.primary, s.light),
         2 => (0x00F4_F1E8, 0x0010_141C, s.primary),
         3 => (0x0005_0811, 0x005C_E1E6, 0x00F4_F1E8),
-        _ => (0x0005_0811, s.primary, s.light),
+        _ => (0x0005_0811, 0x00F4_F1E8, s.primary),
     }
 }
 
@@ -152,7 +154,8 @@ mod tests {
         assert_eq!(map(0x0012_3456), 0x0012_3456);
         set_scheme(200);
         assert_eq!(scheme_index(), 0);
-        let (_, fill, _) = cursor_colors(0);
-        assert_eq!(fill, ACCENT_YELLOW);
+        let (_, fill, tip) = cursor_colors(0);
+        assert_eq!((fill, tip), (0x00F4_F1E8, ACCENT_YELLOW));
+        assert_eq!(cursor_colors(1).1, ACCENT_YELLOW);
     }
 }

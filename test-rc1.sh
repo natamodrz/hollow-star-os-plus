@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Hollow Star OS+ v0.7.12-rc.4 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
+# Hollow Star OS+ v0.7.13-rc.4 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
 # Usage:
 #   ./test-rc1.sh [--auto]   Non-blocking automated E2E verification (QMP screendump + USB-HID + UART + Audio + DeltaFS)
 #   ./test-rc1.sh --gui      Interactive QEMU Cocoa/GUI window with CoreAudio, USB keyboard + tablet & user-net
@@ -45,6 +45,11 @@ if [ "$MODE" = "--gui" ]; then
     -device usb-kbd \
     -device usb-tablet \
     -kernel "$KERNEL_IMG"
+fi
+
+# The generated test SD card image is deleted after the automated run (KEEP_SD_IMG=1 keeps it).
+if [ "${KEEP_SD_IMG:-0}" != "1" ]; then
+  trap 'rm -f "$SD_IMG"' EXIT
 fi
 
 echo "[RC] Running automated E2E suite (Graphics FB + USB HID kbd + RT Audio + DeltaFS + Terminal + Launcher)..."
@@ -270,8 +275,8 @@ def ppm_pixel(ppm: Path, x: int, y: int):
 def cursor_visible(ppm: Path) -> bool:
     if not ppm.exists():
         return False
-    # Default cursor style = system accent (amber scheme ACCENT_YELLOW 0xF4B41A).
-    fill = (0xF4, 0xB4, 0x1A)
+    # Default cursor style = white arrow with a system-accent tip.
+    fill = (0xF4, 0xF1, 0xE8)
     return ppm_pixel(ppm, CURSOR_X, CURSOR_Y) == (0x05, 0x08, 0x11) and any(
         ppm_pixel(ppm, CURSOR_X + dx, CURSOR_Y + dy) == fill for dx in range(1, 8) for dy in range(4, 12)
     )

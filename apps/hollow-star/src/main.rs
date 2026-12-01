@@ -14,6 +14,7 @@
 //! clipboard (`Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+A`).
 
 mod calc;
+mod files;
 mod games;
 
 use games::{GameId, GameState, Key as GameKey};
@@ -78,7 +79,9 @@ struct AppState {
     // Notes
     /// Note text with caret, mouse/keyboard selection and scroll position.
     note: TextEdit<512>,
-    note_path: &'static str,
+    /// Path of the open note (any `.md` / `.txt` file opened from Files).
+    note_path: [u8; 128],
+    note_path_len: usize,
     note_status: &'static str,
     note_filter: [u8; 24],
     note_filter_len: usize,
@@ -93,11 +96,10 @@ struct AppState {
     /// Settings slider row being dragged with the mouse.
     settings_drag: Option<usize>,
     // Files
-    file_dir: [u8; 64],
-    file_dir_len: usize,
-    file_sel: usize,
-    file_preview: [u8; 256],
-    file_preview_len: usize,
+    explorer: files::Explorer,
+    /// Pending explorer action from a click (launch / open note), run by the main loop.
+    files_pending: Option<files::Action>,
+    files_status: &'static str,
     // Media
     media_track: usize,
     media_playing: bool,
@@ -135,7 +137,8 @@ impl AppState {
             mode: AppMode::from_arg(arg),
             in_gameplay: false,
             note: TextEdit::new(),
-            note_path: "/user/notes/welcome.md",
+            note_path: [0; 128],
+            note_path_len: 0,
             note_status: "",
             note_filter: [0; 24],
             note_filter_len: 0,
@@ -145,11 +148,9 @@ impl AppState {
             note_caret_rect: core::cell::Cell::new(None),
             note_dragging: false,
             settings_drag: None,
-            file_dir: [0; 64],
-            file_dir_len: 1,
-            file_sel: 0,
-            file_preview: [0; 256],
-            file_preview_len: 0,
+            explorer: files::Explorer::new(),
+            files_pending: None,
+            files_status: "",
             media_track: 0,
             media_playing: false,
             calc_expr: [0; 48],
@@ -161,7 +162,6 @@ impl AppState {
             game: GameState::new(GameId::Brick),
             settings_sel: 0,
         };
-        s.file_dir[0] = b'/';
         s.refresh_counts();
         s.load_note("/user/notes/welcome.md");
         s.set_calc_default();
@@ -175,15 +175,22 @@ impl AppState {
             + count_entries(self.vfs, "/user/apps", ".hsapp");
     }
 
-    fn load_note(&mut self, path: &'static str) {
-        self.note_path = path;
+    fn load_note(&mut self, path: &str) {
+        let n = path.len().min(self.note_path.len());
+        self.note_path[..n].copy_from_slice(&path.as_bytes()[..n]);
+        self.note_path_len = n;
         let n = libdelta::vfs_read_file(self.vfs, path, self.note.storage_mut()).unwrap_or(0);
         self.note.set_len(n);
     }
 
+    fn note_path(&self) -> &str {
+        core::str::from_utf8(&self.note_path[..self.note_path_len])
+            .unwrap_or("/user/notes/welcome.md")
+    }
+
     fn save_note(&mut self) {
         let _ = libdelta::vfs_mkdir(self.vfs, "/user/notes");
-        let _ = libdelta::vfs_write_file(self.vfs, self.note_path, self.note.text());
+        let _ = libdelta::vfs_write_file(self.vfs, self.note_path(), self.note.text());
         self.note_status = tr(self.cfg.lang, "Saved!", "Zapisano!");
     }
 
@@ -228,6 +235,7 @@ fn delta_main() -> usize {
     cfg.load_from_vfs(vfs);
 
     let mut app = AppState::new(vfs, fb_port, audio, caps, cfg, desktop.launch_arg);
+    app.explorer.reload(vfs);
     desktop.set_frost(app.cfg.blur);
     register_mode_menus(&desktop, app.mode, app.cfg.lang);
     let mut dirty = true;
@@ -295,6 +303,11 @@ fn delta_main() -> usize {
                 dirty = true;
                 continue;
             }
+            Some(InputEvent::Scroll(d)) if app.mode == AppMode::Files && !app.in_gameplay => {
+                app.explorer.scroll_by(-3 * i32::from(d.signum()));
+                dirty = true;
+                continue;
+            }
             Some(InputEvent::Scroll(d)) => {
                 if d > 0 {
                     (KeyCode::Up, 0)
@@ -322,6 +335,11 @@ fn delta_main() -> usize {
                 match click_to_action(&mut app, lx, ly, buttons) {
                     ClickOutcome::None => continue,
                     ClickOutcome::Redraw => {
+                        if let Some(a) = app.files_pending.take()
+                            && run_files_action(&mut app, &desktop, a)
+                        {
+                            return 0;
+                        }
                         dirty = true;
                         continue;
                     }
@@ -381,7 +399,10 @@ fn delta_main() -> usize {
                         dirty = true;
                     }
                     AppMode::Files => {
-                        activate_file_entry(&mut app);
+                        let a = app.explorer.open_selected(app.vfs);
+                        if run_files_action(&mut app, &desktop, a) {
+                            return 0;
+                        }
                         dirty = true;
                     }
                     AppMode::Media => {
@@ -427,9 +448,7 @@ fn delta_main() -> usize {
                         dirty = true;
                     }
                     AppMode::Files => {
-                        pop_dir_segment(&mut app.file_dir, &mut app.file_dir_len);
-                        app.file_sel = 0;
-                        app.file_preview_len = 0;
+                        app.explorer.up(app.vfs);
                         dirty = true;
                     }
                     AppMode::Media => {
@@ -486,7 +505,7 @@ fn delta_main() -> usize {
                         dirty = true;
                     }
                     AppMode::Files => {
-                        let _ = libdelta::vfs_expand_user(app.vfs, 0);
+                        app.explorer.reload(app.vfs);
                         dirty = true;
                     }
                     AppMode::Calc => {
@@ -609,25 +628,26 @@ fn delta_main() -> usize {
                     return 0;
                 }
                 KeyCode::Up => {
-                    app.file_sel = app.file_sel.saturating_sub(1);
+                    app.explorer.move_sel(app.vfs, -1);
                     dirty = true;
                 }
                 KeyCode::Down => {
-                    app.file_sel += 1;
+                    app.explorer.move_sel(app.vfs, 1);
                     dirty = true;
                 }
                 KeyCode::Left | KeyCode::Backspace => {
-                    pop_dir_segment(&mut app.file_dir, &mut app.file_dir_len);
-                    app.file_sel = 0;
-                    app.file_preview_len = 0;
+                    app.explorer.up(app.vfs);
                     dirty = true;
                 }
                 KeyCode::Enter | KeyCode::Right => {
-                    activate_file_entry(&mut app);
+                    let a = app.explorer.open_selected(app.vfs);
+                    if run_files_action(&mut app, &desktop, a) {
+                        return 0;
+                    }
                     dirty = true;
                 }
-                KeyCode::Char if ch == b'e' || ch == b'E' => {
-                    let _ = libdelta::vfs_expand_user(app.vfs, 0);
+                KeyCode::Char if ch == b'r' || ch == b'R' => {
+                    app.explorer.reload(app.vfs);
                     dirty = true;
                 }
                 KeyCode::CtrlC => {
@@ -1062,7 +1082,7 @@ fn render_notes(c: &mut Canvas, app: &AppState, lang: Lang) {
     );
     panel(c, 16, 62, (APP_W - 32) as i32, 344, BG, BORDER);
 
-    c.draw_text(28, 72, app.note_path, CYAN);
+    c.draw_text(28, 72, app.note_path(), CYAN);
     if !app.note_status.is_empty() {
         c.draw_text_right((APP_W - 28) as i32, 72, app.note_status, OK_GREEN);
     }
@@ -1271,142 +1291,35 @@ fn notes_clipboard(app: &mut AppState, desktop: &DesktopClient, key: KeyCode) {
 }
 
 fn render_files(c: &mut Canvas, app: &AppState, lang: Lang) {
-    draw_app_header(
-        c,
-        tr(
-            lang,
-            "File Explorer (DeltaFS / FAT32)",
-            "Eksplorator Plików",
-        ),
-        "[Up/Down] [Enter] Open  [Back] Up  [E] Expand  [Esc]",
-    );
-    let dir = core::str::from_utf8(&app.file_dir[..app.file_dir_len]).unwrap_or("/");
-    c.draw_text(20, 58, dir, CYAN);
-    draw_button(c, FILES_BTN_UP, tr(lang, "Up ..", "W gore .."), false);
-    draw_button(
-        c,
-        FILES_BTN_COPY,
-        tr(lang, "Copy path", "Kopiuj sciezke"),
-        false,
-    );
-
-    panel(c, 16, 80, 290, 354, PANEL, BORDER);
-    panel(c, 316, 80, (APP_W - 332) as i32, 354, BG, BORDER);
-
-    let mut listing_buf = [0u8; 1024];
-    let n = libdelta::vfs_readdir(app.vfs, dir, &mut listing_buf).unwrap_or(0);
-    let listing = core::str::from_utf8(&listing_buf[..n]).unwrap_or("");
-
-    let mut y = 92;
-    for (idx, line) in listing.lines().enumerate() {
-        if y > 410 {
-            break;
-        }
-        let selected = idx == app.file_sel;
-        if selected {
-            c.fill_rect(20, y - 2, 282, 20, PANEL_ALT);
-        }
-        c.draw_text(28, y, line, if selected { ACCENT } else { TEXT });
-        y += 22;
-    }
-
-    c.draw_text(330, 92, tr(lang, "Preview:", "Podgląd:"), ACCENT);
-    let prev = core::str::from_utf8(&app.file_preview[..app.file_preview_len]).unwrap_or("");
-    let mut py = 118;
-    for pline in prev.lines() {
-        if py > 410 {
-            break;
-        }
-        c.draw_mono_text(330, py, pline, MUTED);
-        py += 16;
-    }
+    app.explorer.render(c, lang, app.files_status);
 }
-
-const FILES_BTN_UP: Rect = Rect::new(330, 54, 100, 22);
-const FILES_BTN_COPY: Rect = Rect::new(438, 54, 186, 22);
-const FILES_ROW_Y: i32 = 92;
-const FILES_ROW_H: i32 = 22;
 
 /// Copies the full path of the selected Files entry to the clipboard.
 fn files_copy_path(app: &mut AppState, desktop: &DesktopClient) {
-    let dir = core::str::from_utf8(&app.file_dir[..app.file_dir_len]).unwrap_or("/");
-    let mut listing_buf = [0u8; 1024];
-    let n = libdelta::vfs_readdir(app.vfs, dir, &mut listing_buf).unwrap_or(0);
-    let listing = core::str::from_utf8(&listing_buf[..n]).unwrap_or("");
-    let name = listing
-        .lines()
-        .nth(app.file_sel)
-        .and_then(|l| l.split_whitespace().next())
-        .unwrap_or("");
-    let mut path = [0u8; 160];
-    let mut w = BufWriter::new(&mut path);
-    w.str(dir);
-    if !dir.ends_with('/') {
-        w.str("/");
-    }
-    w.str(name);
-    desktop.clipboard_set(w.as_bytes());
-}
-
-fn activate_file_entry(app: &mut AppState) {
-    let dir = core::str::from_utf8(&app.file_dir[..app.file_dir_len]).unwrap_or("/");
-    let mut listing_buf = [0u8; 1024];
-    let n = libdelta::vfs_readdir(app.vfs, dir, &mut listing_buf).unwrap_or(0);
-    let listing = core::str::from_utf8(&listing_buf[..n]).unwrap_or("");
-    let Some(entry_line) = listing.lines().nth(app.file_sel) else {
-        return;
-    };
-    let clean_name = entry_line
-        .trim()
-        .trim_end_matches('/')
-        .split_whitespace()
-        .next()
-        .unwrap_or("");
-    if clean_name.is_empty() {
-        return;
-    }
-
-    let mut next_path = [0u8; 64];
-    let mut np_len = 0usize;
-    let base = dir.as_bytes();
-    let max_b = base.len().min(60);
-    next_path[..max_b].copy_from_slice(&base[..max_b]);
-    np_len += max_b;
-    if np_len == 0 || next_path[np_len - 1] != b'/' {
-        next_path[np_len] = b'/';
-        np_len += 1;
-    }
-    let add = clean_name.as_bytes();
-    let cp = add.len().min(64 - np_len);
-    next_path[np_len..np_len + cp].copy_from_slice(&add[..cp]);
-    np_len += cp;
-
-    let path_str = core::str::from_utf8(&next_path[..np_len]).unwrap_or("/");
-    let mut test_dir = [0u8; 64];
-    if entry_line.trim_end().ends_with('/')
-        || libdelta::vfs_readdir(app.vfs, path_str, &mut test_dir).is_ok()
-    {
-        app.file_dir[..np_len].copy_from_slice(&next_path[..np_len]);
-        app.file_dir_len = np_len;
-        app.file_sel = 0;
-        app.file_preview_len = 0;
-    } else if let Ok(fn_bytes) = libdelta::vfs_read_file(app.vfs, path_str, &mut app.file_preview) {
-        app.file_preview_len = fn_bytes;
+    if let Some((buf, len)) = app.explorer.selected_path() {
+        desktop.clipboard_set(&buf[..len]);
+        app.files_status = tr(app.cfg.lang, "Path copied", "Skopiowano sciezke");
     }
 }
 
-fn pop_dir_segment(buf: &mut [u8; 64], len: &mut usize) {
-    while *len > 1 && buf[*len - 1] == b'/' {
-        *len -= 1;
-    }
-    while *len > 1 && buf[*len - 1] != b'/' {
-        *len -= 1;
-    }
-    if *len > 1 {
-        *len -= 1;
-    } else {
-        buf[0] = b'/';
-        *len = 1;
+/// Runs an explorer action; returns `true` when the app must exit (a bundle was launched).
+fn run_files_action(app: &mut AppState, desktop: &DesktopClient, action: files::Action) -> bool {
+    app.files_status = "";
+    match action {
+        files::Action::Launch(buf, len) => {
+            let path = core::str::from_utf8(&buf[..len]).unwrap_or("");
+            desktop.request_launch(path, 0);
+            true
+        }
+        files::Action::OpenNote(buf, len) => {
+            let path = core::str::from_utf8(&buf[..len]).unwrap_or("");
+            app.load_note(path);
+            app.note_status = "";
+            app.mode = AppMode::Notes;
+            register_mode_menus(desktop, app.mode, app.cfg.lang);
+            false
+        }
+        files::Action::None | files::Action::Redraw => false,
     }
 }
 
@@ -1870,24 +1783,19 @@ fn click_to_action(app: &mut AppState, x: i32, y: i32, buttons: u8) -> ClickOutc
             ClickOutcome::Redraw
         }
         AppMode::Files => {
-            if FILES_BTN_UP.contains(x, y) {
-                return ClickOutcome::Key(KeyCode::Left, 0);
-            }
-            if FILES_BTN_COPY.contains(x, y) {
+            if files::BTN_COPY.contains(x, y) {
                 return ClickOutcome::Key(KeyCode::CtrlC, 0);
             }
-            if !(16..306).contains(&x) || y < FILES_ROW_Y - 2 {
-                return ClickOutcome::None;
-            }
-            let idx = ((y - (FILES_ROW_Y - 2)) / FILES_ROW_H) as usize;
-            if FILES_ROW_Y + (idx as i32) * FILES_ROW_H > 410 {
-                return ClickOutcome::None;
-            }
-            if idx == app.file_sel {
-                ClickOutcome::Key(KeyCode::Enter, 0)
-            } else {
-                app.file_sel = idx;
-                ClickOutcome::Redraw
+            match app.explorer.click(app.vfs, x, y, libdelta::uptime_ms()) {
+                files::Action::None => ClickOutcome::None,
+                files::Action::Redraw => {
+                    app.files_status = "";
+                    ClickOutcome::Redraw
+                }
+                other => {
+                    app.files_pending = Some(other);
+                    ClickOutcome::Redraw
+                }
             }
         }
         AppMode::Media => list_click(
@@ -2061,7 +1969,7 @@ fn register_mode_menus(desktop: &DesktopClient, mode: AppMode, lang: Lang) {
                 (1, tr(lang, "Open / Preview", "Otworz / Podglad")),
                 (2, tr(lang, "Parent Directory", "Katalog wyzej")),
                 (4, tr(lang, "Copy Path (Ctrl+C)", "Kopiuj sciezke")),
-                (3, tr(lang, "Expand /user DeltaFS", "Rozszerz /user")),
+                (3, tr(lang, "Refresh (R)", "Odswiez (R)")),
             ];
             desktop.set_contextual_menus(&[
                 (tr(lang, "File", "Plik"), &file_items),
