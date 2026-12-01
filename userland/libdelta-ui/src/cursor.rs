@@ -15,12 +15,13 @@ const OUTLINE: u32 = 0x0005_0811;
 const FILL: u32 = 0x00F4_F1E8;
 const TIP: u32 = 0x00F5_C542;
 
-/// Arrow bitmap: `#` outline, `o` fill, `*` accent tip, `.` transparent. Hotspot = `(0, 0)`.
+/// Arrow bitmap: `#` outline, `o` fill, `*` accent (bottom band + tail), `.` transparent.
+/// Hotspot = `(0, 0)`.
 const SHAPE: [&[u8; CURSOR_W]; CURSOR_H] = [
     b"#...........",
     b"##..........",
-    b"#*#.........",
-    b"#**#........",
+    b"#o#.........",
+    b"#oo#........",
     b"#ooo#.......",
     b"#oooo#......",
     b"#ooooo#.....",
@@ -28,12 +29,12 @@ const SHAPE: [&[u8; CURSOR_W]; CURSOR_H] = [
     b"#ooooooo#...",
     b"#oooooooo#..",
     b"#ooooooooo#.",
-    b"#oooooo#####",
-    b"#ooo#oo#....",
-    b"#oo##oo#....",
-    b"#o#..#oo#...",
-    b"##...#oo#...",
-    b"......#oo#..",
+    b"#******#####",
+    b"#***#**#....",
+    b"#**##**#....",
+    b"#*#..#**#...",
+    b"##...#**#...",
+    b"......#**#..",
     b"......####..",
 ];
 

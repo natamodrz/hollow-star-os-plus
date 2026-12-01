@@ -34,7 +34,7 @@ struct AppEntry {
     arg: u64,
 }
 
-const APPS: [AppEntry; 10] = [
+const APPS: [AppEntry; 9] = [
     AppEntry {
         key_hint: "1",
         en: "Terminal",
@@ -45,14 +45,6 @@ const APPS: [AppEntry; 10] = [
     },
     AppEntry {
         key_hint: "2",
-        en: "Sys Info",
-        pl: "System",
-        icon: IconKind::SysInfo,
-        exec_path: "/system/apps/Apps.hsapp/exec",
-        arg: 0,
-    },
-    AppEntry {
-        key_hint: "3",
         en: "Notes .md",
         pl: "Notatki .md",
         icon: IconKind::Notes,
@@ -60,7 +52,7 @@ const APPS: [AppEntry; 10] = [
         arg: 1,
     },
     AppEntry {
-        key_hint: "4",
+        key_hint: "3",
         en: "Files",
         pl: "Pliki",
         icon: IconKind::Files,
@@ -68,7 +60,7 @@ const APPS: [AppEntry; 10] = [
         arg: 2,
     },
     AppEntry {
-        key_hint: "5",
+        key_hint: "4",
         en: "Media RT",
         pl: "Audio RT",
         icon: IconKind::Media,
@@ -76,7 +68,7 @@ const APPS: [AppEntry; 10] = [
         arg: 3,
     },
     AppEntry {
-        key_hint: "6",
+        key_hint: "5",
         en: "Calc",
         pl: "Kalkulator",
         icon: IconKind::Calc,
@@ -84,7 +76,7 @@ const APPS: [AppEntry; 10] = [
         arg: 4,
     },
     AppEntry {
-        key_hint: "7",
+        key_hint: "6",
         en: "Games",
         pl: "Gry",
         icon: IconKind::Games,
@@ -92,7 +84,7 @@ const APPS: [AppEntry; 10] = [
         arg: 5,
     },
     AppEntry {
-        key_hint: "8",
+        key_hint: "7",
         en: "Settings",
         pl: "Ustawienia",
         icon: IconKind::Settings,
@@ -100,7 +92,7 @@ const APPS: [AppEntry; 10] = [
         arg: 6,
     },
     AppEntry {
-        key_hint: "9",
+        key_hint: "8",
         en: "Hello .hsapp",
         pl: "Hello .hsapp",
         icon: IconKind::Hsapp,
@@ -108,7 +100,7 @@ const APPS: [AppEntry; 10] = [
         arg: 0,
     },
     AppEntry {
-        key_hint: "0",
+        key_hint: "9",
         en: "1st Setup",
         pl: "Konfiguracja",
         icon: IconKind::Setup,
@@ -116,6 +108,21 @@ const APPS: [AppEntry; 10] = [
         arg: 0,
     },
 ];
+
+/// `APPS` indices used by the Topbar menu actions.
+const APP_NOTES: usize = 1;
+const APP_FILES: usize = 2;
+const APP_SETTINGS: usize = 6;
+
+/// Settings > System Diagnostics (`Apps.hsapp` launch argument `0`), opened from View menu.
+const DIAGNOSTICS: AppEntry = AppEntry {
+    key_hint: "",
+    en: "System Diagnostics",
+    pl: "Diagnostyka systemu",
+    icon: IconKind::SysInfo,
+    exec_path: "/system/apps/Apps.hsapp/exec",
+    arg: 0,
+};
 
 const ACT_NEW_TERM: u8 = 1;
 const ACT_EXPLORER: u8 = 2;
@@ -126,6 +133,8 @@ const ACT_TOGGLE_START: u8 = 11;
 const ACT_SYSINFO: u8 = 20;
 const ACT_RESET_SETUP: u8 = 21;
 const ACT_FROM_SYSTEM_START: u8 = 200;
+/// Compositor launch argument: open Start on launch (SUPER key).
+const LAUNCH_ARG_START: u64 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FocusArea {
@@ -154,7 +163,7 @@ fn register_desktop_menus(desktop: &DesktopClient, lang: Lang) {
     let view_items = [
         (
             ACT_SYSINFO,
-            tr(lang, "System Info", "Informacje o Systemie"),
+            tr(lang, "System Diagnostics", "Diagnostyka systemu"),
         ),
         (
             ACT_RESET_SETUP,
@@ -185,6 +194,12 @@ fn delta_main() -> usize {
 
     let mut state = DesktopUiState::new(cfg);
     let mut dirty = true;
+    // Launched by the SUPER key from another app: open Start immediately.
+    if desktop.launch_arg == LAUNCH_ARG_START {
+        render_scene(&mut desktop, &state, blur_shm, None);
+        state.focus = FocusArea::StartWindow;
+        animate_start_window(&mut desktop, &state, blur_shm, true);
+    }
     let mut last_clock_ms = libdelta::uptime_ms();
 
     loop {
@@ -236,22 +251,22 @@ fn delta_main() -> usize {
                     return 0;
                 }
                 ACT_NEW_NOTE => {
-                    launch_app(&mut desktop, &state, blur_shm, 2);
+                    launch_app(&mut desktop, &state, blur_shm, APP_NOTES);
                     cleanup_blur(blur_shm);
                     return 0;
                 }
                 ACT_EXPLORER => {
-                    launch_app(&mut desktop, &state, blur_shm, 3);
+                    launch_app(&mut desktop, &state, blur_shm, APP_FILES);
                     cleanup_blur(blur_shm);
                     return 0;
                 }
                 ACT_SETTINGS => {
-                    launch_app(&mut desktop, &state, blur_shm, 7);
+                    launch_app(&mut desktop, &state, blur_shm, APP_SETTINGS);
                     cleanup_blur(blur_shm);
                     return 0;
                 }
                 ACT_SYSINFO => {
-                    launch_app(&mut desktop, &state, blur_shm, 1);
+                    launch_entry(&mut desktop, &state, blur_shm, &DIAGNOSTICS);
                     cleanup_blur(blur_shm);
                     return 0;
                 }
@@ -446,8 +461,7 @@ fn toggle_pin(state: &mut DesktopUiState, vfs: usize, idx: usize) {
 
 fn char_to_app_idx(ch: u8) -> Option<usize> {
     match ch {
-        b'1'..=b'9' => Some(usize::from(ch - b'1')),
-        b'0' => Some(9),
+        b'1'..=b'9' => Some(usize::from(ch - b'1')).filter(|&i| i < APPS.len()),
         _ => None,
     }
 }
@@ -508,7 +522,15 @@ fn launch_app(
     blur_shm: Option<(u64, usize)>,
     app_idx: usize,
 ) {
-    let entry = &APPS[app_idx.min(APPS.len() - 1)];
+    launch_entry(desktop, state, blur_shm, &APPS[app_idx.min(APPS.len() - 1)]);
+}
+
+fn launch_entry(
+    desktop: &mut DesktopClient,
+    state: &DesktopUiState,
+    blur_shm: Option<(u64, usize)>,
+    entry: &AppEntry,
+) {
     let w = desktop.canvas.width as i32;
     let h = desktop.canvas.height as i32;
     for step in 1..=3u32 {
@@ -876,7 +898,7 @@ fn draw_centered_start_window(
     c.draw_text_right(
         win_x + win_w - 16,
         win_y + 12,
-        tr(lang, "[1-9,0]", "[1-9,0]"),
+        tr(lang, "[1-9]  [Super]", "[1-9]  [Super]"),
         MUTED,
     );
     c.fill_gradient_h(win_x + 14, win_y + 36, win_w - 28, 1, ACCENT_YELLOW, BORDER);

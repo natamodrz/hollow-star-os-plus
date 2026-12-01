@@ -387,7 +387,8 @@ pub fn draw_battery_icon(c: &mut Canvas, x: i32, y: i32, pct: u8) {
 /// otherwise an Ethernet `<..>` glyph built from centered primitives. `connected == false`
 /// renders it greyed out (no link / no network stack yet).
 pub fn draw_network_icon(c: &mut Canvas, x: i32, y: i32, has_wifi: bool, connected: bool) {
-    let col = if connected { OK_GREEN } else { MUTED };
+    // Connected = system accent colour (follows the colour scheme), like the Bluetooth badge.
+    let col = if connected { ACCENT_YELLOW } else { MUTED };
     c.draw_box(
         x,
         y,
@@ -419,12 +420,30 @@ pub fn draw_network_icon(c: &mut Canvas, x: i32, y: i32, has_wifi: bool, connect
     }
 }
 
-/// Draws a compact Topbar Bluetooth rune icon.
-pub fn draw_bluetooth_icon(c: &mut Canvas, x: i32, y: i32, active: bool) {
-    let col = if active { CYAN } else { MUTED };
-    c.draw_line(x + 4, y + 1, x + 4, y + 11, col);
-    c.draw_line(x + 4, y + 1, x + 8, y + 4, col);
-    c.draw_line(x + 8, y + 4, x + 1, y + 9, col);
-    c.draw_line(x + 4, y + 11, x + 8, y + 8, col);
-    c.draw_line(x + 8, y + 8, x + 1, y + 3, col);
+/// Width of the Topbar Bluetooth badge drawn by [`draw_bluetooth_icon`].
+pub const BLUETOOTH_ICON_W: i32 = 22;
+
+/// Draws the Topbar Bluetooth badge in the same style as [`draw_network_icon`]: a 22x14 box with
+/// the rune in the system accent colour when enabled, or greyed with a red strike when off.
+pub fn draw_bluetooth_icon(c: &mut Canvas, x: i32, y: i32, enabled: bool) {
+    let col = if enabled { ACCENT_YELLOW } else { MUTED };
+    c.draw_box(
+        x,
+        y,
+        BLUETOOTH_ICON_W,
+        14,
+        PANEL_ALT,
+        if enabled { col } else { BORDER },
+    );
+    // Rune centred in the badge (7 px wide, 11 px tall).
+    let bx = x + 7;
+    let by = y + 1;
+    c.draw_line(bx + 3, by + 1, bx + 3, by + 11, col);
+    c.draw_line(bx + 3, by + 1, bx + 6, by + 4, col);
+    c.draw_line(bx + 6, by + 4, bx, by + 9, col);
+    c.draw_line(bx + 3, by + 11, bx + 6, by + 8, col);
+    c.draw_line(bx + 6, by + 8, bx, by + 3, col);
+    if !enabled {
+        c.draw_line(x + 3, y + 11, x + BLUETOOTH_ICON_W - 4, y + 2, WARN_RED);
+    }
 }

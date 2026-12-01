@@ -7,7 +7,10 @@ pub const DISPLAY_MODES: [(u16, u16); 5] =
     [(640, 480), (800, 480), (800, 600), (1024, 600), (1280, 720)];
 
 /// Default Dock pin bitmask: Terminal (`0`), Notes (`2`), Files (`3`), Media (`4`), Settings (`7`).
-pub const DEFAULT_PINNED_MASK: u32 = (1 << 0) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 7);
+/// Default Dock pins (Launcher `APPS` indices: Terminal, Notes, Files, Media, Settings).
+pub const DEFAULT_PINNED_MASK: u32 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 6);
+/// `os.cfg` `pins_v=` layout version; `2` = Launcher without the old "Sys Info" slot 1.
+const PINS_LAYOUT_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -79,9 +82,12 @@ impl OsConfig {
         let Ok(text) = core::str::from_utf8(&buf[..n]) else {
             return;
         };
+        let mut pins_seen = false;
+        let mut pins_ver = 1u32;
         for line in text.lines() {
             if let Some((k, v)) = line.split_once('=') {
                 match k.trim() {
+                    "pins_v" => pins_ver = parse_u32(v.trim()),
                     "setup_done" => self.setup_done = v.trim() == "1",
                     "lang" => {
                         self.lang = if v.trim() == "pl" { Lang::Pl } else { Lang::En };
@@ -93,7 +99,10 @@ impl OsConfig {
                     "yyyy" => self.date_year = parse_u32(v.trim()).clamp(2024, 2099) as u16,
                     "res_w" => self.res_w = parse_u32(v.trim()).clamp(640, 1280) as u16,
                     "res_h" => self.res_h = parse_u32(v.trim()).clamp(480, 720) as u16,
-                    "pins" => self.pinned_mask = parse_u32(v.trim()),
+                    "pins" => {
+                        self.pinned_mask = parse_u32(v.trim());
+                        pins_seen = true;
+                    }
                     "vol" => self.volume = parse_u32(v.trim()).min(100) as u8,
                     "bright" => self.brightness = parse_u32(v.trim()).clamp(20, 100) as u8,
                     "route" => self.audio_route = parse_u32(v.trim()).min(1) as u8,
@@ -114,6 +123,12 @@ impl OsConfig {
                     _ => {}
                 }
             }
+        }
+        if pins_seen && pins_ver < 2 {
+            // v1 layout had "Sys Info" at index 1 (now in Settings > System Diagnostics):
+            // drop that bit and shift the following apps down by one.
+            let m = self.pinned_mask;
+            self.pinned_mask = (m & 1) | ((m >> 1) & !1);
         }
         // Every process that loads the configuration draws with the chosen colour scheme.
         crate::theme::set_scheme(self.accent);
@@ -149,6 +164,8 @@ impl OsConfig {
         fmt.u32(u32::from(self.res_w));
         fmt.str("\nres_h=");
         fmt.u32(u32::from(self.res_h));
+        fmt.str("\npins_v=");
+        fmt.u32(PINS_LAYOUT_VERSION);
         fmt.str("\npins=");
         fmt.u32(self.pinned_mask);
         fmt.str("\nvol=");

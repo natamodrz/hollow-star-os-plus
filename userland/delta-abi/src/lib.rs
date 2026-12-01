@@ -397,6 +397,8 @@ pub enum KeyCode {
     /// Compositor -> app: the session is over (system menu "Return to Desktop", Setup wizard,
     /// ...). The app must exit; `libdelta-ui` exits the process inside `poll_event`.
     SessionEnd = 26,
+    /// The SUPER (Windows / GUI) key was pressed and released on its own: open Start.
+    Super = 27,
 }
 
 impl KeyCode {
@@ -428,6 +430,7 @@ impl KeyCode {
             24 => Self::PointerDrag,
             25 => Self::PointerRelease,
             26 => Self::SessionEnd,
+            27 => Self::Super,
             _ => Self::None,
         }
     }

@@ -14,14 +14,14 @@
 //! clipboard (`Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+A`).
 
 mod calc;
+mod diag;
 mod files;
 mod games;
 
 use games::{GameId, GameState, Key as GameKey};
 use libdelta_ui::delta_abi::{
     AudioPacket, CLIPBOARD_MAX, FbPacket, IpcMessage, KeyCode, MSG_AUDIO_PLAY_TONE,
-    MSG_FB_GET_INFO, SVC_AUDIO, SVC_FB, SVC_VFS, SysCaps, VfsPartitionStat, pack_msg, pointer_btn,
-    unpack_msg,
+    MSG_FB_GET_INFO, SVC_AUDIO, SVC_FB, SVC_VFS, SysCaps, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta_ui::gfx::{
     ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL,
@@ -30,13 +30,15 @@ use libdelta_ui::gfx::{
 use libdelta_ui::{
     APP_LAYOUT_H, ArcSharpStyle, BLUR_MAX, BufWriter, DISPLAY_MODES, DesktopClient, InputEvent,
     Lang, OsConfig, Rect, Slider, TextEdit, app_origin, draw_wallpaper, measure_ubuntu, theme,
-    to_app_local, tr, wireless_enabled,
+    to_app_local, tr,
 };
 
-const SETTINGS_ROWS: usize = 8;
-const SET_ROW_Y: i32 = 64;
-const SET_ROW_STEP: i32 = 42;
-const SET_ROW_H: i32 = 36;
+const SETTINGS_ROWS: usize = 9;
+/// Settings row that opens the System Diagnostics page.
+const SETTINGS_ROW_DIAG: usize = 8;
+const SET_ROW_Y: i32 = 62;
+const SET_ROW_STEP: i32 = 38;
+const SET_ROW_H: i32 = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AppMode {
@@ -97,6 +99,8 @@ struct AppState {
     settings_drag: Option<usize>,
     // Files
     explorer: files::Explorer,
+    /// Settings > System Diagnostics (shown in `AppMode::SysInfo`).
+    diag: diag::Diagnostics,
     /// Pending explorer action from a click (launch / open note), run by the main loop.
     files_pending: Option<files::Action>,
     files_status: &'static str,
@@ -149,6 +153,7 @@ impl AppState {
             note_dragging: false,
             settings_drag: None,
             explorer: files::Explorer::new(),
+            diag: diag::Diagnostics::new(),
             files_pending: None,
             files_status: "",
             media_track: 0,
@@ -236,6 +241,9 @@ fn delta_main() -> usize {
 
     let mut app = AppState::new(vfs, fb_port, audio, caps, cfg, desktop.launch_arg);
     app.explorer.reload(vfs);
+    if app.mode == AppMode::SysInfo {
+        app.diag.refresh(vfs);
+    }
     desktop.set_frost(app.cfg.blur);
     register_mode_menus(&desktop, app.mode, app.cfg.lang);
     let mut dirty = true;
@@ -389,9 +397,7 @@ fn delta_main() -> usize {
                 }
                 1 => match app.mode {
                     AppMode::SysInfo => {
-                        app.caps = libdelta::sys_caps().unwrap_or(app.caps);
-                        app.temp_mc = query_soc_temp_mc(app.fb_port).unwrap_or(app.temp_mc);
-                        app.refresh_counts();
+                        refresh_diagnostics(&mut app);
                         dirty = true;
                     }
                     AppMode::Notes => {
@@ -528,14 +534,27 @@ fn delta_main() -> usize {
 
         match app.mode {
             AppMode::SysInfo => match key {
-                KeyCode::Esc | KeyCode::Enter => {
-                    desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
-                    return 0;
+                KeyCode::Esc | KeyCode::Backspace => {
+                    // Diagnostics lives under Settings: go back there.
+                    app.mode = AppMode::Settings;
+                    app.settings_sel = SETTINGS_ROW_DIAG;
+                    register_mode_menus(&desktop, app.mode, app.cfg.lang);
+                    dirty = true;
                 }
                 KeyCode::Char if ch == b'r' || ch == b'R' => {
-                    app.caps = libdelta::sys_caps().unwrap_or(app.caps);
-                    app.temp_mc = query_soc_temp_mc(app.fb_port).unwrap_or(app.temp_mc);
-                    app.refresh_counts();
+                    refresh_diagnostics(&mut app);
+                    dirty = true;
+                }
+                KeyCode::Char if (b'1'..=b'4').contains(&ch) => {
+                    app.diag.tab = ch - b'1';
+                    dirty = true;
+                }
+                KeyCode::Tab | KeyCode::Right | KeyCode::Down => {
+                    app.diag.next_tab(1);
+                    dirty = true;
+                }
+                KeyCode::Left | KeyCode::Up => {
+                    app.diag.next_tab(-1);
                     dirty = true;
                 }
                 _ => {}
@@ -786,6 +805,10 @@ fn delta_main() -> usize {
                     apply_setting_change(&mut app, &mut desktop, sel);
                     dirty = true;
                 }
+                KeyCode::Right | KeyCode::Enter if app.settings_sel == SETTINGS_ROW_DIAG => {
+                    open_diagnostics(&mut app, &desktop);
+                    dirty = true;
+                }
                 KeyCode::Right | KeyCode::Enter => {
                     adjust_setting(&mut app.cfg, app.settings_sel, 1);
                     let sel = app.settings_sel;
@@ -836,6 +859,7 @@ fn adjust_setting(cfg: &mut OsConfig, sel: usize, delta: i32) {
             let n = i32::from(theme::CURSOR_STYLE_COUNT);
             cfg.cursor = (i32::from(cfg.cursor) + delta).rem_euclid(n) as u8;
         }
+        SETTINGS_ROW_DIAG => {}
         _ => {
             let cur = DISPLAY_MODES
                 .iter()
@@ -890,7 +914,17 @@ fn render_app(c: &mut Canvas, app: &AppState) {
     let lang = app.cfg.lang;
 
     match app.mode {
-        AppMode::SysInfo => render_sysinfo(c, app, lang),
+        AppMode::SysInfo => app.diag.render(
+            c,
+            lang,
+            &diag::Overview {
+                caps: &app.caps,
+                temp_mc: app.temp_mc,
+                bundles: app.bundle_count,
+                dkex: app.dkex_count,
+                dylibs: app.dylib_count,
+            },
+        ),
         AppMode::Notes => render_notes(c, app, lang),
         AppMode::Files => render_files(c, app, lang),
         AppMode::Media => render_media(c, app, lang),
@@ -953,125 +987,18 @@ fn draw_button(c: &mut Canvas, r: Rect, label: &str, hot: bool) {
     );
 }
 
-const SYS_BTN_DESKTOP: Rect = Rect::new(34, 392, 150, 28);
-const SYS_BTN_REFRESH: Rect = Rect::new(196, 392, 150, 28);
+/// Opens Settings > System Diagnostics (fresh data).
+fn open_diagnostics(app: &mut AppState, desktop: &DesktopClient) {
+    refresh_diagnostics(app);
+    app.mode = AppMode::SysInfo;
+    register_mode_menus(desktop, app.mode, app.cfg.lang);
+}
 
-fn render_sysinfo(c: &mut Canvas, app: &AppState, lang: Lang) {
-    draw_app_header(
-        c,
-        tr(lang, "System Info & Telemetry", "Informacje o Systemie"),
-        "[R] Refresh  [F2] Menu  [Esc] Desktop",
-    );
-    panel(c, 16, 62, (APP_W - 32) as i32, 370, PANEL, BORDER);
-
-    c.draw_text(34, 76, app.caps.board_name_str(), ACCENT);
-
-    let mut line = [0u8; 80];
-    let mut w = BufWriter::new(&mut line);
-    w.str(tr(
-        lang,
-        "Architecture: ARM64 (4x Cortex-A53 SMP) | EL0 Microkernel",
-        "Architektura: ARM64 (4x Cortex-A53 SMP) | Mikrojądro EL0",
-    ));
-    c.draw_text(34, 100, w.as_str(), TEXT);
-
-    let mut ram = [0u8; 64];
-    let mut rw = BufWriter::new(&mut ram);
-    rw.str(tr(lang, "Memory: ", "Pamięć: "));
-    rw.u32((app.caps.ram_free_bytes / (1024 * 1024)) as u32);
-    rw.str(" MiB free / ");
-    rw.u32((app.caps.ram_total_bytes / (1024 * 1024)) as u32);
-    rw.str(" MiB total");
-    c.draw_text(34, 124, rw.as_str(), OK_GREEN);
-
-    let mut th = [0u8; 64];
-    let mut tw = BufWriter::new(&mut th);
-    tw.str(tr(lang, "SoC Temp: ", "Temp SoC: "));
-    tw.u32(app.temp_mc / 1000);
-    tw.str(" C | Uptime: ");
-    tw.u32((app.caps.uptime_ms / 1000) as u32);
-    tw.str(" s");
-    c.draw_text(34, 148, tw.as_str(), CYAN);
-
-    c.draw_text(
-        34,
-        172,
-        if wireless_enabled(&app.caps) {
-            tr(
-                lang,
-                "Wireless: Wi-Fi / BT available",
-                "Łączność: Wi-Fi / BT dostępne",
-            )
-        } else {
-            tr(
-                lang,
-                "Wireless: None (Raspberry Pi Ethernet)",
-                "Łączność: Brak modułu Wi-Fi/BT",
-            )
-        },
-        MUTED,
-    );
-
-    let mut pkg = [0u8; 80];
-    let mut pw = BufWriter::new(&mut pkg);
-    pw.str(tr(lang, "Packages & Ext: ", "Pakiety i rozszerzenia: "));
-    pw.u32(app.bundle_count);
-    pw.str(" .hsapp  |  ");
-    pw.u32(app.dkex_count);
-    pw.str(" .dkex  |  ");
-    pw.u32(app.dylib_count);
-    pw.str(" .dylib");
-    c.draw_text(34, 198, pw.as_str(), ACCENT_AMBER);
-
-    c.draw_text(
-        34,
-        232,
-        tr(
-            lang,
-            "Mounted Filesystems (VFS):",
-            "Zamontowane systemy plików (VFS):",
-        ),
-        ACCENT,
-    );
-    // SAFETY: `VfsPartitionStat` is POD zero-initializable.
-    let mut stats: [VfsPartitionStat; 4] = [unsafe { core::mem::zeroed() }; 4];
-    let n = libdelta::vfs_statfs(app.vfs, &mut stats).unwrap_or(0);
-    let mut y = 258;
-    for st in &stats[..n] {
-        let mut sb = [0u8; 72];
-        let mut sw = BufWriter::new(&mut sb);
-        let m = core::str::from_utf8(&st.mount[..st.mount_len as usize]).unwrap_or("?");
-        let f = core::str::from_utf8(&st.fs_type[..st.fs_len as usize]).unwrap_or("?");
-        sw.str(m);
-        sw.str(" -> ");
-        sw.str(f);
-        sw.str(" (");
-        sw.u32((st.total_bytes.saturating_sub(st.free_bytes) / 1024) as u32);
-        sw.str("/");
-        sw.u32((st.total_bytes / 1024) as u32);
-        sw.str(" KiB)");
-        c.draw_text(46, y, sw.as_str(), TEXT);
-        y += 24;
-    }
-
-    c.draw_text(
-        34,
-        362,
-        "Mach/OSX: /system/Library/Extensions (*.dkex) + /system/lib/*.dylib",
-        CYAN,
-    );
-    draw_button(
-        c,
-        SYS_BTN_DESKTOP,
-        tr(lang, "Desktop [Esc]", "Pulpit [Esc]"),
-        false,
-    );
-    draw_button(
-        c,
-        SYS_BTN_REFRESH,
-        tr(lang, "Refresh [R]", "Odswiez [R]"),
-        false,
-    );
+fn refresh_diagnostics(app: &mut AppState) {
+    app.caps = libdelta::sys_caps().unwrap_or(app.caps);
+    app.temp_mc = query_soc_temp_mc(app.fb_port).unwrap_or(app.temp_mc);
+    app.refresh_counts();
+    app.diag.refresh(app.vfs);
 }
 
 fn render_notes(c: &mut Canvas, app: &AppState, lang: Lang) {
@@ -1675,6 +1602,14 @@ fn render_settings(c: &mut Canvas, app: &AppState, lang: Lang) {
             tr(lang, "Cursor Color", "Kolor kursora"),
             theme::cursor_style_name(app.cfg.cursor, lang),
         ),
+        (
+            tr(lang, "System Diagnostics", "Diagnostyka systemu"),
+            tr(
+                lang,
+                "USB, storage, kernel, telemetry",
+                "USB, dyski, jadro, telemetria",
+            ),
+        ),
     ];
 
     for (idx, (label, val)) in rows.iter().enumerate() {
@@ -1694,6 +1629,10 @@ fn render_settings(c: &mut Canvas, app: &AppState, lang: Lang) {
         if let Some((slider, _, _)) = settings_slider(idx) {
             slider.draw(c, settings_slider_pos(&app.cfg, idx), sel);
             c.draw_text_right(r.x + r.w - 16, ty, val, OK_GREEN);
+        } else if idx == SETTINGS_ROW_DIAG {
+            let (lt, gt) = settings_arrow_rects(idx);
+            c.draw_text_centered((lt.x + lt.w + gt.x) / 2, ty, val, MUTED, 1);
+            draw_button(c, gt, ">", sel);
         } else {
             let (lt, gt) = settings_arrow_rects(idx);
             draw_button(c, lt, "<", false);
@@ -1753,10 +1692,13 @@ fn click_to_action(app: &mut AppState, x: i32, y: i32, buttons: u8) -> ClickOutc
     }
     match app.mode {
         AppMode::SysInfo => {
-            if SYS_BTN_DESKTOP.contains(x, y) {
+            if diag::BTN_BACK.contains(x, y) {
                 ClickOutcome::Key(KeyCode::Esc, 0)
-            } else if SYS_BTN_REFRESH.contains(x, y) {
+            } else if diag::BTN_REFRESH.contains(x, y) {
                 ClickOutcome::Key(KeyCode::Char, b'r')
+            } else if let Some(tab) = diag::Diagnostics::tab_at(x, y) {
+                app.diag.tab = tab;
+                ClickOutcome::Redraw
             } else {
                 ClickOutcome::None
             }
@@ -1842,6 +1784,9 @@ fn click_to_action(app: &mut AppState, x: i32, y: i32, buttons: u8) -> ClickOutc
                     continue;
                 }
                 app.settings_sel = idx;
+                if idx == SETTINGS_ROW_DIAG {
+                    return ClickOutcome::Key(KeyCode::Enter, 0);
+                }
                 if let Some((slider, _, _)) = settings_slider(idx) {
                     if let Some(pos) = slider.value_at(x, y) {
                         settings_set_slider(&mut app.cfg, idx, pos);
@@ -1939,9 +1884,9 @@ fn register_mode_menus(desktop: &DesktopClient, mode: AppMode, lang: Lang) {
 
     match mode {
         AppMode::SysInfo => {
-            let sys_items = [(1, tr(lang, "Refresh Telemetry", "Odswiez dane"))];
+            let sys_items = [(1, tr(lang, "Refresh (R)", "Odswiez (R)"))];
             desktop.set_contextual_menus(&[
-                (tr(lang, "Telemetry", "Telemetria"), &sys_items),
+                (tr(lang, "Diagnostics", "Diagnostyka"), &sys_items),
                 (power_lbl, &power_items),
             ]);
         }

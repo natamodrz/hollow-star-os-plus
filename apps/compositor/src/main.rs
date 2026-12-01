@@ -45,7 +45,6 @@ const SYS_ACT_ABOUT: u8 = 241;
 const SYS_ACT_SETUP: u8 = 242;
 const SYS_ACT_REBOOT: u8 = 243;
 const SYS_ACT_SHUTDOWN: u8 = 244;
-const SYS_ACT_USBDIAG: u8 = 245;
 /// Grow `/user` on boot only when at least 64 MiB of the SD card is unpartitioned (the
 /// 64 MiB test images keep a small tail and must boot unchanged).
 const GROW_MIN_FREE_SECTORS: u64 = 64 * 2048;
@@ -53,6 +52,8 @@ const GROW_MIN_FREE_SECTORS: u64 = 64 * 2048;
 const GROW_STEPS: u32 = 20;
 
 const DESKTOP_START_ACTION: u8 = 200;
+/// Launcher launch argument: open the Start window right away (SUPER pressed inside an app).
+const LAUNCHER_ARG_START: u64 = 1;
 
 #[derive(Clone, Copy)]
 struct AppMenuItem {
@@ -574,7 +575,7 @@ impl CompositorState {
     }
 
     fn sys_menu_count(&self) -> usize {
-        if self.is_desktop { 6 } else { 5 }
+        if self.is_desktop { 5 } else { 4 }
     }
 
     fn sys_menu_entry(&self, idx: usize) -> (&'static str, u8) {
@@ -591,10 +592,6 @@ impl CompositorState {
                     SYS_ACT_SETUP,
                 ),
                 3 => (
-                    tr(lang, "USB Diagnostics", "Diagnostyka USB"),
-                    SYS_ACT_USBDIAG,
-                ),
-                4 => (
                     tr(lang, "Reboot / Reset", "Uruchom ponownie"),
                     SYS_ACT_REBOOT,
                 ),
@@ -611,10 +608,6 @@ impl CompositorState {
                     SYS_ACT_ABOUT,
                 ),
                 2 => (
-                    tr(lang, "USB Diagnostics", "Diagnostyka USB"),
-                    SYS_ACT_USBDIAG,
-                ),
-                3 => (
                     tr(lang, "Reboot / Reset", "Uruchom ponownie"),
                     SYS_ACT_REBOOT,
                 ),
@@ -1118,9 +1111,10 @@ impl CompositorState {
         // RIGHT side: Bluetooth, Wi-Fi/Ethernet (<..>), Battery, Time & Date
         let mut rx = w as i32 - 10;
 
-        rx -= 12;
-        draw_bluetooth_icon(c, rx, 8, self.caps.has_bluetooth != 0);
-        rx -= 10;
+        rx -= libdelta_ui::icons::BLUETOOTH_ICON_W;
+        // No Bluetooth stack yet, so it is never enabled: render the "off" (struck) badge.
+        draw_bluetooth_icon(c, rx, 7, false);
+        rx -= 8;
 
         rx -= 30;
         // No network driver/stack yet, so no link can be up: always render the "disconnected" state.
@@ -1415,6 +1409,11 @@ impl CompositorState {
             ),
             tr(
                 lang,
+                "Super (Win)   : Open Start from anywhere",
+                "Super (Win)   : Otworz Start z dowolnego miejsca",
+            ),
+            tr(
+                lang,
                 "F2 (Anywhere) : Topbar System & Context Menus",
                 "F2 (Wszedzie) : Menu Gornego Paska i Aplikacji",
             ),
@@ -1435,7 +1434,7 @@ impl CompositorState {
             ),
         ] {
             c.draw_text(r.x + 22, y, line, TEXT);
-            y += 28;
+            y += 25;
         }
 
         c.draw_text_centered(
@@ -1490,6 +1489,17 @@ impl CompositorState {
                 self.composite_and_present(fb_canvas, child_shm);
             }
             return PollOutcome::None;
+        }
+
+        if key.0 == KeyCode::Super {
+            // SUPER: open Start (Launcher). On the desktop the Launcher toggles its Start window;
+            // inside an app the session ends and the Launcher starts with Start open.
+            self.menu_open = false;
+            if self.is_desktop {
+                self.composite_and_present(fb_canvas, child_shm);
+                return PollOutcome::Key(KeyCode::MenuAction, DESKTOP_START_ACTION);
+            }
+            return PollOutcome::SwitchApp("/system/apps/Launcher.hsapp/exec", LAUNCHER_ARG_START);
         }
 
         if key.0 == KeyCode::F2 {
@@ -1561,15 +1571,6 @@ impl CompositorState {
                 }
                 SYS_ACT_SETUP => {
                     return PollOutcome::SwitchApp("/system/apps/Setup.hsapp/exec", 0);
-                }
-                SYS_ACT_USBDIAG => {
-                    self.usb_diag.pinned = true;
-                    self.usb_diag.last_poll_ms = 0;
-                    self.refresh_usb_diag(fb_canvas, child_shm);
-                    if !self.usb_diag.show {
-                        self.composite_and_present(fb_canvas, child_shm);
-                    }
-                    return PollOutcome::None;
                 }
                 SYS_ACT_REBOOT => {
                     return PollOutcome::Power(true);

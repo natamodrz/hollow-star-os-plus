@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.13-rc.4`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.14-rc.4`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -95,6 +95,11 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
   - ✅ Kursor: domyślnie znów biała strzałka z ciemnym obrysem; kolor systemu ma tylko akcentowy czubek (dawniej bursztynowy, na monitorze wyglądał na czerwony). Wypełnienie kolorem systemu to teraz druga opcja w Ustawieniach.
   - ✅ **Eksplorator plików naprawiony i przebudowany w stylu Windows** (`apps/hollow-star/src/files.rs`). Pliki nie były widoczne, bo z linii `[DIR]  user/` brano nazwę `"[DIR]"`, więc nie dało się wejść do żadnego folderu. Teraz jest pasek narzędzi z historią, okruszki adresu, panel nawigacji, widok szczegółów z ikonami, panel podglądu i pasek stanu. Dwuklik otwiera foldery, aplikacje `.hsapp` i pliki tekstowe (w Notatkach, które obsługują teraz dowolną ścieżkę pliku).
   - ✅ `./delta.sh smoke` / `ci` i `./test-rc1.sh --auto` usuwają `target/sdcard.img` po testach (`KEEP_SD_IMG=1` zostawia obraz).
+- **Postęp `v0.7.14-rc.4` (`2026-12-01`, zmiana `PATCH`, prośby użytkownika):**
+  - ✅ Ikona Bluetooth w Topbarze w tym samym stylu co Ethernet: pudełko 22×14, czerwone przekreślenie, gdy wyłączona, a kolor systemu, gdy włączona. Ethernet po połączeniu też ma kolor systemu zamiast zielonego.
+  - ✅ Kursor „Biały + akcent”: kolor systemu ma dolny pas i „ogonek” strzałki zamiast 3 pikseli przy czubku.
+  - ✅ **Klawisz SUPER (Win) otwiera Start.** `drv-kbd` wysyła `KeyCode::Super = 27` po puszczeniu samego klawisza GUI (bez innych klawiszy, jak w Windows). Na pulpicie przełącza okno Start, a w aplikacji kończy sesję i uruchamia Launcher od razu z otwartym Start (argument `1`).
+  - ✅ **Ustawienia → Diagnostyka systemu**: zakładki Przegląd (dawne Sys Info), Urządzenia USB (log `drv-kbd`), Pamięć masowa (paski zajętości, układ karty SD) i Jądro (`/proc`). `Esc` wraca do Ustawień. Sys Info zniknęło z Launchera i Docka (przypięcia migrują przez `pins_v=2` w `os.cfg`), a „Diagnostyka USB” z menu `★`. Panel USB nadal pojawia się sam, gdy nie wykryto klawiatury.
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Hollow Star OS+ v0.7.13-rc.4 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
+# Hollow Star OS+ v0.7.14-rc.4 — Full Multimedia, USB HID, Graphics, Audio, Network & Modular Launcher Test
 # Usage:
 #   ./test-rc1.sh [--auto]   Non-blocking automated E2E verification (QMP screendump + USB-HID + UART + Audio + DeltaFS)
 #   ./test-rc1.sh --gui      Interactive QEMU Cocoa/GUI window with CoreAudio, USB keyboard + tablet & user-net
@@ -196,16 +196,16 @@ qmp_cmd({"execute": "screendump", "arguments": {"filename": str(ppm_terminal)}})
 time.sleep(0.2)
 
 # 3. Navigate purely via USB HID Keyboard (no UART console!):
-#    Esc -> Launcher -> '9' (Hello.hsapp + dylib) -> Enter -> '5' (Media RT) -> Space -> Esc
+#    Esc -> Launcher -> '8' (Hello.hsapp + dylib) -> Enter -> '4' (Media RT) -> Space -> Esc
 send_usb_key("esc", 0.45)
-send_usb_key("9", 0.45)
+send_usb_key("8", 0.45)
 send_usb_key("ret", 0.45)
-send_usb_key("5", 0.45)
+send_usb_key("4", 0.45)
 send_usb_key("spc", 0.45)
 send_usb_key("esc", 0.45)
 
-# 4. Clipboard: Notes ('3') -> Ctrl+A, Ctrl+C -> Ctrl+N (empty scratch note) -> Ctrl+V pastes back.
-send_usb_key("3", 0.9)
+# 4. Clipboard: Notes ('2') -> Ctrl+A, Ctrl+C -> Ctrl+N (empty scratch note) -> Ctrl+V pastes back.
+send_usb_key("2", 0.9)
 send_ctrl("a")
 send_ctrl("c")
 send_ctrl("n", 0.5)
@@ -226,10 +226,10 @@ send_ctrl("x", 0.5)
 screendump(ppm_notes_cut)
 send_usb_key("esc", 0.6)
 
-# 5. Settings ('8'): frosted panels at default blur, then click the Blur slider to 0 (mouse).
-send_usb_key("8", 0.9)
+# 5. Settings ('7'): frosted panels at default blur, then click the Blur slider to 0 (mouse).
+send_usb_key("7", 0.9)
 screendump(ppm_settings)
-BLUR_SLIDER_Y = 32 + 64 + 5 * 42 + (36 - 14) // 2 + 7
+BLUR_SLIDER_Y = 32 + 62 + 5 * 38 + (32 - 14) // 2 + 7
 mouse_move(330, BLUR_SLIDER_Y, 0.4)
 mouse_click("left", 0.8)
 mouse_move(600, 470, 0.4)  # park the cursor away from the compared region

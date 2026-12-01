@@ -413,6 +413,8 @@ struct Dwc2Host {
     ptr_acc: PointerPacket,
     repeat_key: u8,
     repeat_mods: u8,
+    /// SUPER went down with no other key held and nothing else was pressed since.
+    super_armed: bool,
     repeat_start_ms: u64,
     last_repeat_ms: u64,
 }
@@ -439,6 +441,7 @@ impl Dwc2Host {
             ptr_acc: PointerPacket::default(),
             repeat_key: 0,
             repeat_mods: 0,
+            super_armed: false,
             repeat_start_ms: 0,
             last_repeat_ms: 0,
         }
@@ -2028,6 +2031,22 @@ impl Dwc2Host {
     /// Emits newly pressed keys of a boot-format report and tracks the held navigation key.
     fn key_report(&mut self, ep: &mut HidEndpoint, rep: [u8; 8]) {
         let mods = rep[0];
+        // SUPER alone (press + release, no other key in between) => `KeyCode::Super`, like the
+        // Windows key opening Start. Modifier bits 3 / 7 = Left / Right GUI.
+        const GUI: u8 = 0x88;
+        let any_key = rep[2..8].iter().any(|&k| k != 0);
+        let gui = mods & GUI != 0;
+        let prev_gui = ep.prev[0] & GUI != 0;
+        if gui && !prev_gui {
+            self.super_armed = !any_key && mods & !GUI == 0;
+        } else if gui && (any_key || mods & !GUI != 0) {
+            self.super_armed = false;
+        } else if !gui && prev_gui {
+            if self.super_armed {
+                self.queue.push(KeyCode::Super, 0);
+            }
+            self.super_armed = false;
+        }
         let mut active_nav = 0u8;
         for &code in &rep[2..8] {
             if code == 0 {
