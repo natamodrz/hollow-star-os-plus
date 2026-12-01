@@ -16,11 +16,12 @@
 //!   (`KeyCode::PointerClick` / `KeyCode::Scroll`).
 
 use libdelta_ui::delta_abi::{
-    AudioPacket, CLIPBOARD_MAX, DesktopPacket, FbPacket, IpcMessage, KbdPacket, KeyCode,
-    MSG_AUDIO_PLAY_TONE, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_OPEN_MENU,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_FB_PRESENT, MSG_FB_SET_MODE, MSG_KBD_ACK,
+    AudioPacket, CLIPBOARD_MAX, DesktopPacket, FbPacket, IpcMessage, KBD_DIAG_KEYBOARD,
+    KBD_DIAG_POINTER, KBD_DIAG_PROBED, KbdDiagPacket, KbdPacket, KeyCode, MSG_AUDIO_PLAY_TONE,
+    MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
+    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_OPEN_MENU, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
+    MSG_DESKTOP_SET_MODE, MSG_FB_PRESENT, MSG_FB_SET_MODE, MSG_KBD_ACK, MSG_KBD_DIAG,
     MSG_KBD_POINTER, MSG_KBD_READ, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket, SVC_AUDIO,
     SVC_DESKTOP, SVC_FB, SVC_KBD, SVC_UART, SVC_VFS, SysCaps, errno, pack_msg, pointer_btn,
     unpack_msg,
@@ -410,6 +411,49 @@ struct CompositorState {
     pointer_seen: bool,
     /// Buttons whose press was delivered to the app: drags / releases are forwarded until released.
     app_drag_btn: u8,
+    /// On-screen USB diagnostics shown while no keyboard / mouse is bound (`svc.kbd` `MSG_KBD_DIAG`).
+    usb_diag: UsbDiag,
+}
+
+const USB_DIAG_MAX: usize = 24;
+
+struct UsbDiag {
+    show: bool,
+    last_poll_ms: u64,
+    sig: u32,
+    count: usize,
+    lines: [[u8; 64]; USB_DIAG_MAX],
+    lens: [u8; USB_DIAG_MAX],
+}
+
+impl UsbDiag {
+    const fn new() -> Self {
+        Self {
+            show: false,
+            last_poll_ms: 0,
+            sig: 0,
+            count: 0,
+            lines: [[0; 64]; USB_DIAG_MAX],
+            lens: [0; USB_DIAG_MAX],
+        }
+    }
+
+    fn line(&self, i: usize) -> &str {
+        core::str::from_utf8(&self.lines[i][..usize::from(self.lens[i])]).unwrap_or("")
+    }
+}
+
+/// Queries one `MSG_KBD_DIAG` line from `svc.kbd`.
+fn query_usb_diag(kbd: usize, line: u8) -> Option<KbdDiagPacket> {
+    let mut req_pkt = KbdDiagPacket::empty();
+    req_pkt.line = line;
+    let req = pack_msg(MSG_KBD_DIAG, &req_pkt);
+    let mut reply = IpcMessage::new(0);
+    libdelta::port_call(kbd, &req, &mut reply).ok()?;
+    if reply.tag != MSG_KBD_ACK || reply.flags != 0 {
+        return None;
+    }
+    unpack_msg::<KbdDiagPacket>(&reply)
 }
 
 impl CompositorState {
@@ -445,6 +489,7 @@ impl CompositorState {
             cursor: CursorSprite::new(),
             pointer_seen: false,
             app_drag_btn: 0,
+            usb_diag: UsbDiag::new(),
         }
     }
 
@@ -764,6 +809,9 @@ impl CompositorState {
         if self.help_open {
             self.draw_help_overlay(fb_canvas);
         }
+        if self.usb_diag.show {
+            self.draw_usb_diag(fb_canvas);
+        }
         if self.pointer_seen {
             self.cursor.forget();
             self.cursor.draw(fb_canvas, self.pointer.x, self.pointer.y);
@@ -834,7 +882,8 @@ impl CompositorState {
         rx -= 10;
 
         rx -= 30;
-        draw_network_icon(c, rx, 7, self.caps.has_wifi != 0);
+        // No network driver/stack yet, so no link can be up: always render the "disconnected" state.
+        draw_network_icon(c, rx, 7, self.caps.has_wifi != 0, false);
         rx -= 10;
 
         rx -= 52;
@@ -1167,6 +1216,7 @@ impl CompositorState {
         fb_canvas: &mut Canvas,
         child_shm: Option<(u64, usize)>,
     ) -> PollOutcome {
+        self.refresh_usb_diag(fb_canvas, child_shm);
         if let Some(outcome) = self.poll_pointer(fb_canvas, child_shm) {
             return outcome;
         }
@@ -1423,6 +1473,90 @@ impl CompositorState {
             return PollOutcome::None;
         }
         PollOutcome::Pointer(KeyCode::PointerClick, x as u32, y as u32, pointer_btn::LEFT)
+    }
+
+    /// Every 1.5 s: if `drv-kbd` finished probing but bound neither a keyboard nor a mouse,
+    /// fetch its enumeration log and show it on screen (users without a UART can photograph it).
+    fn refresh_usb_diag(&mut self, fb_canvas: &mut Canvas, child_shm: Option<(u64, usize)>) {
+        let now = libdelta::uptime_ms();
+        if now < 4_000 || now.saturating_sub(self.usb_diag.last_poll_ms) < 1_500 {
+            return;
+        }
+        self.usb_diag.last_poll_ms = now;
+        let Some(kbd) = self.kbd_port else {
+            return;
+        };
+        let Some(head) = query_usb_diag(kbd, 0) else {
+            return;
+        };
+        let no_input = head.flags & (KBD_DIAG_KEYBOARD | KBD_DIAG_POINTER) == 0
+            && head.flags & KBD_DIAG_PROBED != 0;
+        if !no_input {
+            if self.usb_diag.show {
+                self.usb_diag.show = false;
+                self.composite_and_present(fb_canvas, child_shm);
+            }
+            return;
+        }
+        let count = usize::from(head.count).min(USB_DIAG_MAX);
+        let mut sig = count as u32;
+        for i in 0..count {
+            let pkt = if i == 0 {
+                head
+            } else {
+                match query_usb_diag(kbd, i as u8) {
+                    Some(p) => p,
+                    None => break,
+                }
+            };
+            let n = usize::from(pkt.len).min(64);
+            self.usb_diag.lines[i] = [0; 64];
+            self.usb_diag.lines[i][..n].copy_from_slice(&pkt.text[..n]);
+            self.usb_diag.lens[i] = n as u8;
+            for &b in &pkt.text[..n] {
+                sig = sig.wrapping_mul(31).wrapping_add(u32::from(b));
+            }
+        }
+        self.usb_diag.count = count;
+        if !self.usb_diag.show || sig != self.usb_diag.sig {
+            self.usb_diag.show = true;
+            self.usb_diag.sig = sig;
+            self.composite_and_present(fb_canvas, child_shm);
+        }
+    }
+
+    fn draw_usb_diag(&self, c: &mut Canvas) {
+        let lang = self.cfg.lang;
+        let line_h = 15i32;
+        let max_rows = ((self.fb_h as i32 - BAR_H as i32 - 70) / line_h).max(4) as usize;
+        let rows = self.usb_diag.count.min(max_rows);
+        let skip = self.usb_diag.count - rows;
+        let h = rows as i32 * line_h + 52;
+        let w = self.fb_w as i32 - 16;
+        let y = self.fb_h as i32 - h - 8;
+        c.fill_rect_alpha(8, y, w, h, 0x0008_0B14, 232);
+        c.draw_rect(8, y, w, h, WARN_RED);
+        c.draw_text(
+            20,
+            y + 8,
+            tr(
+                lang,
+                "USB: no keyboard / mouse detected - diagnostic log (photo for bug report)",
+                "USB: brak klawiatury / myszy - log diagnostyczny (zrob zdjecie do zgloszenia)",
+            ),
+            WARN_RED,
+        );
+        let mut ly = y + 30;
+        for i in skip..self.usb_diag.count {
+            c.draw_mono_text(20, ly, self.usb_diag.line(i), TEXT);
+            ly += line_h;
+        }
+        c.draw_text_right(
+            w - 6,
+            y + h - 20,
+            concat!("drv-kbd / v", env!("CARGO_PKG_VERSION")),
+            MUTED,
+        );
     }
 
     fn poll_raw_key(&mut self) -> Option<(KeyCode, u8)> {

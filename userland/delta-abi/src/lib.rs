@@ -65,6 +65,8 @@ pub const MSG_AUDIO_ACK: u64 = 0x5FF;
 pub const MSG_KBD_READ: u64 = 0x601;
 /// Reads one accumulated USB HID pointer (mouse / tablet) report from `svc.kbd` (reply: [`PointerPacket`]).
 pub const MSG_KBD_POINTER: u64 = 0x602;
+/// Reads one line of the `drv-kbd` USB enumeration log (request/reply: [`KbdDiagPacket`]).
+pub const MSG_KBD_DIAG: u64 = 0x603;
 pub const MSG_KBD_ACK: u64 = 0x6FF;
 
 /// Desktop Compositor IPC opcodes (`svc.desktop`).
@@ -434,6 +436,43 @@ pub struct KbdPacket {
 }
 
 const _: () = assert!(core::mem::size_of::<KbdPacket>() <= IPC_MAX_DATA);
+
+/// [`KbdDiagPacket::flags`]: a HID keyboard is bound.
+pub const KBD_DIAG_KEYBOARD: u8 = 1 << 0;
+/// [`KbdDiagPacket::flags`]: a HID pointing device is bound.
+pub const KBD_DIAG_POINTER: u8 = 1 << 1;
+/// [`KbdDiagPacket::flags`]: at least one enumeration pass has completed.
+pub const KBD_DIAG_PROBED: u8 = 1 << 2;
+
+/// One line of the USB enumeration diagnostic log (`MSG_KBD_DIAG`): the request sets `line`,
+/// the reply carries `count` total lines, binding `flags` and the text of line `line`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KbdDiagPacket {
+    pub line: u8,
+    pub count: u8,
+    pub len: u8,
+    pub flags: u8,
+    pub text: [u8; 80],
+}
+
+impl KbdDiagPacket {
+    pub const fn empty() -> Self {
+        Self {
+            line: 0,
+            count: 0,
+            len: 0,
+            flags: 0,
+            text: [0; 80],
+        }
+    }
+
+    pub fn text_str(&self) -> &str {
+        core::str::from_utf8(&self.text[..usize::from(self.len).min(80)]).unwrap_or("")
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<KbdDiagPacket>() <= IPC_MAX_DATA);
 
 /// Pointer button bits used by [`PointerPacket::buttons`] and [`KeyCode::PointerClick`].
 pub mod pointer_btn {

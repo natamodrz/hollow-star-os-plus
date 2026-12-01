@@ -14,8 +14,9 @@ use core::ptr::{read_volatile, write_volatile};
 
 use libdelta::delta_abi::hid::{MouseLayout, decode_boot_mouse};
 use libdelta::delta_abi::{
-    IpcMessage, KbdPacket, KeyCode, MSG_KBD_ACK, MSG_KBD_POINTER, MSG_KBD_READ,
-    POINTER_FLAG_PRESENT, PointerPacket, SVC_FB, SVC_KBD, errno, pack_msg,
+    IpcMessage, KBD_DIAG_KEYBOARD, KBD_DIAG_POINTER, KBD_DIAG_PROBED, KbdDiagPacket, KbdPacket,
+    KeyCode, MSG_KBD_ACK, MSG_KBD_DIAG, MSG_KBD_POINTER, MSG_KBD_READ, POINTER_FLAG_PRESENT,
+    PointerPacket, SVC_FB, SVC_KBD, errno, pack_msg, unpack_msg,
 };
 
 // DWC2 Core & Host register offsets
@@ -163,11 +164,138 @@ impl HidIface {
     };
 }
 
+/// Outcome of one enumeration pass with a given DMA bus alias.
+enum Probe {
+    /// Root port empty: nothing to enumerate with any alias.
+    NoDevice,
+    /// Root descriptor transfer failed / was garbage: try the next DMA alias.
+    DmaFailed,
+    /// Root device enumerated (bindings, if any, are in `kbd` / `mouse`).
+    Enumerated,
+}
+
+const DIAG_LINES: usize = 24;
+const DIAG_COLS: usize = 64;
+
+/// Ring of short enumeration log lines exposed via `MSG_KBD_DIAG` (shown on screen by the
+/// compositor when no input device binds, and by the Terminal `usbdiag` command).
+struct DiagLog {
+    lines: [[u8; DIAG_COLS]; DIAG_LINES],
+    lens: [u8; DIAG_LINES],
+    head: usize,
+    count: usize,
+}
+
+impl DiagLog {
+    const fn new() -> Self {
+        Self {
+            lines: [[0; DIAG_COLS]; DIAG_LINES],
+            lens: [0; DIAG_LINES],
+            head: 0,
+            count: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.head = 0;
+        self.count = 0;
+    }
+
+    fn push(&mut self, line: &Line) {
+        let idx = (self.head + self.count) % DIAG_LINES;
+        if self.count == DIAG_LINES {
+            self.head = (self.head + 1) % DIAG_LINES;
+        } else {
+            self.count += 1;
+        }
+        self.lines[idx] = line.buf;
+        self.lens[idx] = line.len as u8;
+    }
+
+    fn get(&self, i: usize) -> &[u8] {
+        let idx = (self.head + i) % DIAG_LINES;
+        &self.lines[idx][..usize::from(self.lens[idx])]
+    }
+}
+
+/// Tiny `no_std` line formatter for the diagnostic log.
+struct Line {
+    buf: [u8; DIAG_COLS],
+    len: usize,
+}
+
+impl Line {
+    fn new(s: &str) -> Self {
+        let mut l = Self {
+            buf: [0; DIAG_COLS],
+            len: 0,
+        };
+        l.s(s);
+        l
+    }
+
+    fn byte(&mut self, b: u8) {
+        if self.len < DIAG_COLS {
+            self.buf[self.len] = b;
+            self.len += 1;
+        }
+    }
+
+    fn s(&mut self, s: &str) -> &mut Self {
+        for &b in s.as_bytes() {
+            self.byte(b);
+        }
+        self
+    }
+
+    fn hex(&mut self, v: u32, digits: u32) -> &mut Self {
+        for i in (0..digits).rev() {
+            let n = ((v >> (i * 4)) & 0xF) as u8;
+            self.byte(if n < 10 { b'0' + n } else { b'A' + n - 10 });
+        }
+        self
+    }
+
+    fn dec(&mut self, mut v: u32) -> &mut Self {
+        let mut tmp = [0u8; 10];
+        let mut i = tmp.len();
+        loop {
+            i -= 1;
+            tmp[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        for &c in &tmp[i..] {
+            self.byte(c);
+        }
+        self
+    }
+}
+
+fn speed_name(spd: u32) -> &'static str {
+    match spd {
+        0 => "HS",
+        1 => "FS",
+        2 => "LS",
+        _ => "??",
+    }
+}
+
 struct Dwc2Host {
     base: usize,
     dma_pa: usize,
     dma_va: usize,
     dma_bus_offset: u32,
+    /// `HCINT0` captured by the last channel halt (error / NAK / timeout) for diagnostics.
+    last_hcint: core::cell::Cell<u32>,
+    diag: DiagLog,
+    probe_runs: u32,
+    /// DMA bus alias that produced a valid root descriptor (tried first on re-probes).
+    good_alias: Option<u32>,
+    /// `(keyboard, mouse)` bound state of the previous probe, to avoid repeating the UART log.
+    last_result: Option<(bool, bool)>,
     next_addr: u8,
     kbd: Option<UsbTarget>,
     mouse: Option<MouseTarget>,
@@ -184,6 +312,11 @@ impl Dwc2Host {
             dma_pa,
             dma_va,
             dma_bus_offset: 0,
+            last_hcint: core::cell::Cell::new(0),
+            diag: DiagLog::new(),
+            probe_runs: 0,
+            good_alias: None,
+            last_result: None,
             next_addr: 2,
             kbd: None,
             mouse: None,
@@ -239,6 +372,7 @@ impl Dwc2Host {
     }
 
     fn halt_ch0(&self) {
+        self.last_hcint.set(self.read(HCINT0));
         let ch = self.read(HCCHAR0);
         if (ch & (1 << 31)) != 0 {
             self.write(HCCHAR0, (ch & !(1 << 31)) | (1 << 30));
@@ -322,8 +456,12 @@ impl Dwc2Host {
             self.write(HCFG, 0x05);
             self.write(HFIR, 48_000);
         } else {
+            // High-Speed root (Raspberry Pi 3B LAN9514 hub): 125 us microframes. HFIR counts PHY
+            // clocks: UTMI+ 8-bit = 60 MHz -> 7500, 16-bit (`GUSBCFG.PHYIf`) = 30 MHz -> 3750.
+            // (Previously 60000 = 1 ms frames, which breaks hub split-transaction timing.)
             self.write(HCFG, self.read(HCFG) & !0x7);
-            self.write(HFIR, 60_000);
+            let phy16 = (self.read(GUSBCFG) & (1 << 3)) != 0;
+            self.write(HFIR, if phy16 { 3_750 } else { 7_500 });
         }
         Some(spd)
     }
@@ -727,33 +865,129 @@ impl Dwc2Host {
 
     /// Resets the DWC2 core and (re)enumerates every HID keyboard / pointing device on the bus.
     fn probe_and_bind_hid(&mut self) -> bool {
-        for offset in [0u32, 0xC000_0000] {
+        self.diag.clear();
+        self.probe_runs += 1;
+        // Real BCM2837: DMA masters must use the uncached VC bus alias (`phys | 0xC000_0000`);
+        // `0` is kept as a fallback. Another alias is tried ONLY when DMA itself looks broken
+        // (root descriptor transfer failed or returned garbage), never just because no HID
+        // device is plugged in.
+        let aliases = match self.good_alias {
+            Some(0) => [0u32, 0xC000_0000],
+            _ => [0xC000_0000u32, 0],
+        };
+        for offset in aliases {
             self.dma_bus_offset = offset;
             self.kbd = None;
             self.mouse = None;
             self.next_addr = 2;
-            if self.try_probe_with_current_dma() {
-                return true;
+            let mut l = Line::new("probe #");
+            l.dec(self.probe_runs).s(" DMA alias 0x").hex(offset, 8);
+            self.diag.push(&l);
+            match self.try_probe_with_current_dma() {
+                Probe::DmaFailed => continue,
+                Probe::NoDevice => break,
+                Probe::Enumerated => {
+                    self.good_alias = Some(offset);
+                    break;
+                }
             }
         }
-        self.dma_bus_offset = 0;
-        false
+        self.log_summary();
+        self.kbd.is_some() || self.mouse.is_some()
+    }
+
+    fn log_summary(&mut self) {
+        let mut l = Line::new("result: keyboard=");
+        l.s(if self.kbd.is_some() { "OK" } else { "none" })
+            .s(" mouse=")
+            .s(if self.mouse.is_some() { "OK" } else { "none" });
+        self.diag.push(&l);
+        // Mirror the log on the serial console (boards with a UART) when the outcome changes.
+        let result = (self.kbd.is_some(), self.mouse.is_some());
+        if self.last_result == Some(result) {
+            return;
+        }
+        self.last_result = Some(result);
+        for i in 0..self.diag.count {
+            let line = self.diag.get(i);
+            libdelta::print("[el0/drv-kbd] ");
+            libdelta::print(core::str::from_utf8(line).unwrap_or("?"));
+            libdelta::print("\n");
+        }
+    }
+
+    /// Answers `MSG_KBD_DIAG` for line `req.line`.
+    fn diag_reply(&self, req: &KbdDiagPacket) -> KbdDiagPacket {
+        let mut rep = KbdDiagPacket::empty();
+        rep.line = req.line;
+        rep.count = self.diag.count as u8;
+        rep.flags = (if self.kbd.is_some() {
+            KBD_DIAG_KEYBOARD
+        } else {
+            0
+        }) | (if self.mouse.is_some() {
+            KBD_DIAG_POINTER
+        } else {
+            0
+        }) | (if self.probe_runs > 0 {
+            KBD_DIAG_PROBED
+        } else {
+            0
+        });
+        if usize::from(req.line) < self.diag.count {
+            let t = self.diag.get(usize::from(req.line));
+            let n = t.len().min(rep.text.len());
+            rep.text[..n].copy_from_slice(&t[..n]);
+            rep.len = n as u8;
+        }
+        rep
+    }
+
+    fn log_fail(&mut self, what: &str) {
+        let mut l = Line::new(what);
+        l.s(" FAIL hcint=0x").hex(self.last_hcint.get(), 3);
+        self.diag.push(&l);
+    }
+
+    /// Reads the full 18-byte device descriptor at `addr` (after `SET_ADDRESS`).
+    fn read_dev_desc(&self, addr: u8, mps: u16, ls: bool, hub: u8, port: u8) -> Option<[u8; 18]> {
+        let mut d = [0u8; 18];
+        let n = self
+            .control_transfer(
+                addr,
+                mps,
+                ls,
+                hub,
+                port,
+                [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 18, 0x00],
+                Some(&mut d),
+            )
+            .ok()?;
+        (n >= 12).then_some(d)
     }
 
     fn all_bound(&self) -> bool {
         self.kbd.is_some() && self.mouse.is_some()
     }
 
-    fn try_probe_with_current_dma(&mut self) -> bool {
+    fn try_probe_with_current_dma(&mut self) -> Probe {
         self.reset_core();
         let Some(root_spd) = self.reset_root_port() else {
-            return false;
+            let mut l = Line::new("root: nothing connected HPRT=0x");
+            l.hex(self.read(HPRT), 8);
+            self.diag.push(&l);
+            return Probe::NoDevice;
         };
         let root_ls = root_spd == 2;
         let root_hs = root_spd == 0;
+        let mut l = Line::new("root: port enabled speed=");
+        l.s(speed_name(root_spd));
+        self.diag.push(&l);
 
-        // Read first 18 bytes of Device Descriptor at address 0
-        let mut dev_desc = [0u8; 18];
+        // Read only the first 8 bytes of the Device Descriptor at address 0: a High-Speed device
+        // (mps0 = 64, e.g. the LAN9514 hub) answers 18 bytes in ONE packet, which overflows an
+        // 8-byte request (babble) and aborted the whole enumeration on a real RPi 3B.
+        let mut dev_desc = [0u8; 8];
         if self
             .control_transfer(
                 0,
@@ -761,12 +995,20 @@ impl Dwc2Host {
                 root_ls,
                 0,
                 0,
-                [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 18, 0x00],
+                [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 8, 0x00],
                 Some(&mut dev_desc),
             )
             .is_err()
         {
-            return false;
+            self.log_fail("root: GET_DESCRIPTOR(8)");
+            return Probe::DmaFailed;
+        }
+        if dev_desc[1] != 0x01 {
+            // bDescriptorType must be DEVICE: anything else means the DMA alias is wrong.
+            let mut l = Line::new("root: bad descriptor (DMA?) type=0x");
+            l.hex(u32::from(dev_desc[1]), 2);
+            self.diag.push(&l);
+            return Probe::DmaFailed;
         }
         let mps0 = u16::from(dev_desc[7]).max(8);
 
@@ -783,17 +1025,30 @@ impl Dwc2Host {
             )
             .is_err()
         {
-            return false;
+            self.log_fail("root: SET_ADDRESS(1)");
+            return Probe::DmaFailed;
         }
         self.delay_ms(10);
+        let mut l = Line::new("root: class=");
+        l.hex(u32::from(dev_desc[4]), 2)
+            .s(" mps0=")
+            .dec(u32::from(mps0));
+        if let Some(full) = self.read_dev_desc(1, mps0, root_ls, 0, 0) {
+            l.s(" id=")
+                .hex(u32::from(u16::from_le_bytes([full[8], full[9]])), 4)
+                .s(":")
+                .hex(u32::from(u16::from_le_bytes([full[10], full[11]])), 4);
+        }
+        self.diag.push(&l);
 
         if dev_desc[4] == 0x09 {
             // USB Hub (e.g. Raspberry Pi 3B LAN9514 or multi-device QEMU hub):
             // probe all downstream ports with distinct addresses `2..=15`.
-            return self.probe_hub_ports(1, mps0, root_hs, 1);
+            self.probe_hub_ports(1, mps0, root_hs, 1);
+        } else {
+            self.configure_hid_device(1, mps0, root_ls, 0, 0);
         }
-
-        self.configure_hid_device(1, mps0, root_ls, 0, 0)
+        Probe::Enumerated
     }
 
     fn probe_hub_ports(&mut self, hub_addr: u8, hub_mps: u16, hub_is_hs: bool, depth: u8) -> bool {
@@ -811,6 +1066,7 @@ impl Dwc2Host {
             )
             .is_err()
         {
+            self.log_fail("hub: SET_CONFIGURATION");
             return false;
         }
 
@@ -832,6 +1088,13 @@ impl Dwc2Host {
         } else {
             6
         };
+        let mut l = Line::new("hub@");
+        l.dec(u32::from(hub_addr))
+            .s(": ")
+            .dec(u32::from(nbr_ports))
+            .s(" ports ")
+            .s(if hub_is_hs { "HS" } else { "FS" });
+        self.diag.push(&l);
 
         for port in 1..=nbr_ports {
             // SET_FEATURE(PORT_POWER = 8)
@@ -864,6 +1127,9 @@ impl Dwc2Host {
                 )
                 .is_err()
             {
+                let mut l = Line::new(" p");
+                l.dec(u32::from(port)).s(": GET_STATUS");
+                self.log_fail(core::str::from_utf8(&l.buf[..l.len]).unwrap_or(" p?"));
                 continue;
             }
             if (pstat[0] & 0x01) == 0 {
@@ -914,6 +1180,11 @@ impl Dwc2Host {
                 .is_err()
                 || (pstat[0] & 0x03) != 0x03
             {
+                let mut l = Line::new(" p");
+                l.dec(u32::from(port))
+                    .s(": not enabled after reset st=0x")
+                    .hex(u32::from(u16::from_le_bytes([pstat[0], pstat[1]])), 4);
+                self.diag.push(&l);
                 continue; // Port not connected & enabled
             }
 
@@ -921,6 +1192,18 @@ impl Dwc2Host {
             let is_hs = (pstat[1] & 0x04) != 0;
             // Only FS/LS children behind a High-Speed hub use DWC2 Split Transactions (`HCSPLT`).
             let split_hub = if hub_is_hs && !is_hs { hub_addr } else { 0 };
+
+            let mut tag = Line::new(" p");
+            tag.dec(u32::from(port))
+                .s(" ")
+                .s(if is_hs {
+                    "HS"
+                } else if is_ls {
+                    "LS"
+                } else {
+                    "FS"
+                })
+                .s(if split_hub != 0 { "/split" } else { "" });
 
             let mut ddesc = [0u8; 8];
             if self
@@ -954,6 +1237,18 @@ impl Dwc2Host {
                     .is_ok()
                 {
                     self.delay_ms(5);
+                    let mut l = Line::new("");
+                    l.s(core::str::from_utf8(&tag.buf[..tag.len]).unwrap_or(""));
+                    l.s(" cls=").hex(u32::from(ddesc[4]), 2);
+                    if let Some(full) =
+                        self.read_dev_desc(child_addr, child_mps, is_ls, split_hub, port)
+                    {
+                        l.s(" id=")
+                            .hex(u32::from(u16::from_le_bytes([full[8], full[9]])), 4)
+                            .s(":")
+                            .hex(u32::from(u16::from_le_bytes([full[10], full[11]])), 4);
+                    }
+                    self.diag.push(&l);
                     if ddesc[4] == 0x09 {
                         if depth < 2
                             && split_hub == 0
@@ -966,7 +1261,17 @@ impl Dwc2Host {
                     {
                         bound_any = true;
                     }
+                } else {
+                    tag.s(": SET_ADDRESS");
+                    let t = tag.buf;
+                    let n = tag.len;
+                    self.log_fail(core::str::from_utf8(&t[..n]).unwrap_or(""));
                 }
+            } else {
+                tag.s(": GET_DESCRIPTOR(8)");
+                let t = tag.buf;
+                let n = tag.len;
+                self.log_fail(core::str::from_utf8(&t[..n]).unwrap_or(""));
             }
         }
         bound_any
@@ -992,6 +1297,7 @@ impl Dwc2Host {
             [0x80, 0x06, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01],
             Some(&mut cfg),
         ) else {
+            self.log_fail("   GET_CONFIG");
             return false;
         };
 
@@ -1052,7 +1358,26 @@ impl Dwc2Host {
 
         let ifaces = &ifaces[..n_ifaces];
         if ifaces.iter().all(|f| f.ep == 0) {
+            if n_ifaces > 0 {
+                self.diag
+                    .push(&Line::new("   HID iface without IN interrupt ep"));
+            }
             return false;
+        }
+        for f in ifaces {
+            let mut l = Line::new("   if");
+            l.dec(u32::from(f.num))
+                .s(" HID sub=")
+                .dec(u32::from(f.subclass))
+                .s(" proto=")
+                .dec(u32::from(f.protocol))
+                .s(" ep=")
+                .dec(u32::from(f.ep))
+                .s(" mps=")
+                .dec(u32::from(f.mps))
+                .s(" rep=")
+                .dec(u32::from(f.report_len));
+            self.diag.push(&l);
         }
 
         // SET_CONFIGURATION (required before HID class requests and GET_DESCRIPTOR(Report) on some devices)
@@ -1116,6 +1441,9 @@ impl Dwc2Host {
                 data_pid: PID_DATA0,
             });
             libdelta::print("[el0/drv-kbd] HID keyboard interface bound\n");
+            let mut l = Line::new("   -> keyboard bound (if");
+            l.dec(u32::from(f.num)).s(")");
+            self.diag.push(&l);
             bound = true;
         }
         if self.mouse.is_none()
@@ -1150,6 +1478,14 @@ impl Dwc2Host {
                 (true, true) => "[el0/drv-kbd] HID pointer bound (report protocol, absolute)\n",
                 (true, false) => "[el0/drv-kbd] HID pointer bound (report protocol, relative)\n",
             });
+            let mut l = Line::new("   -> mouse bound (if");
+            l.dec(u32::from(f.num))
+                .s(match (layout.is_some(), absolute) {
+                    (false, _) => ", boot)",
+                    (true, true) => ", report abs)",
+                    (true, false) => ", report rel)",
+                });
+            self.diag.push(&l);
             bound = true;
         }
         bound
@@ -1453,6 +1789,13 @@ fn delta_main() -> usize {
                     });
                     if msg.reply_port != 0 {
                         let reply = pack_msg(MSG_KBD_ACK, &pkt);
+                        let _ = libdelta::port_reply(msg.reply_port as usize, &reply);
+                    }
+                }
+                MSG_KBD_DIAG => {
+                    let req = unpack_msg::<KbdDiagPacket>(&msg).unwrap_or(KbdDiagPacket::empty());
+                    if msg.reply_port != 0 {
+                        let reply = pack_msg(MSG_KBD_ACK, &host.diag_reply(&req));
                         let _ = libdelta::port_reply(msg.reply_port as usize, &reply);
                     }
                 }

@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.3-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.4-rc.3`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -58,6 +58,11 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
   - ✅ Notatki: migający **kursor tekstowy**, edycja w miejscu kursora (strzałki, Backspace, Enter, wklejanie), **zaznaczanie myszą przeciąganiem** co do znaku (z autoprzewijaniem), przewijanie kółkiem, wskaźnik `Wiersz/Kol` — wspólny silnik `libdelta_ui::TextEdit` z testami hosta.
   - ✅ Suwaki w Ustawieniach można przeciągać (zapis do `os.cfg` po puszczeniu przycisku).
   - ⏳ **Pozostało:** weryfikacja klawiatury i myszy na fizycznym RPi 3B (LAN9514 + split transactions); hover (zdarzenia ruchu bez wciśniętego przycisku); zaznaczanie klawiaturą `Shift+strzałki` oraz `Home`/`End`/`Delete` (wymaga przekazywania modyfikatorów z `drv-kbd`); podwójny klik = zaznacz słowo; zawijanie długich linii w Notatkach; prawdziwy hot-plug drugiego urządzenia przez endpoint statusu huba zamiast resetu rdzenia; ekran diagnostyczny HID na HDMI; częściowy `present` (dirty-rect) zamiast pełnej klatki przy ruchu kursora (docelowo DWM w TBA-2).
+- **Postęp `v0.7.4-rc.3` (`2026-12-01`, poprawka `PATCH`, zgłoszenie `bug-no4`):**
+  - ✅ `drv-kbd`: deskryptor urządzenia głównego czytany najpierw w 8 bajtach (wcześniej żądanie 18 B w pakietach 8 B powodowało *babble* na hubie High-Speed LAN9514 i przerywało całą enumerację na RPi 3B), poprawny `HFIR` dla High-Speed (7500 / 3750 zamiast 60000), alias DMA `0xC000_0000` jako pierwszy, a `0` tylko przy błędzie DMA.
+  - ✅ **Diagnostyka USB na ekranie:** `MSG_KBD_DIAG = 0x603` (`KbdDiagPacket`) — log enumeracji (prędkość portu, VID:PID na portach huba, interfejsy HID, błędy z `HCINT`) wyświetlany przez kompozytor, gdy nie wykryto klawiatury ani myszy; polecenie `usbdiag` w Terminalu.
+  - ✅ Ikona sieci w Topbarze: stan „rozłączona” (wyszarzona + przekreślenie), wyśrodkowany symbol `<..>`.
+  - ⏳ Potwierdzenie na fizycznym RPi 3B (zdjęcie panelu diagnostyki USB, jeśli wejście nadal nie działa).
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 

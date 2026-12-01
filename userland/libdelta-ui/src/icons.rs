@@ -383,10 +383,40 @@ pub fn draw_battery_icon(c: &mut Canvas, x: i32, y: i32, pct: u8) {
 }
 
 /// Draws Topbar Wi-Fi / Ethernet (`<..>`) status badge.
-pub fn draw_network_icon(c: &mut Canvas, x: i32, y: i32, has_wifi: bool) {
-    let col = if has_wifi { OK_GREEN } else { CYAN };
-    c.draw_box(x, y, 30, 14, PANEL_ALT, if has_wifi { col } else { BORDER });
-    c.draw_text(x + 4, y, if has_wifi { "WiFi" } else { "<..>" }, col);
+/// Draws the compact Topbar network badge (`30x14`): Wi-Fi label on boards with a radio,
+/// otherwise an Ethernet `<..>` glyph built from centered primitives. `connected == false`
+/// renders it greyed out (no link / no network stack yet).
+pub fn draw_network_icon(c: &mut Canvas, x: i32, y: i32, has_wifi: bool, connected: bool) {
+    let col = if connected { OK_GREEN } else { MUTED };
+    c.draw_box(
+        x,
+        y,
+        30,
+        14,
+        PANEL_ALT,
+        if connected { col } else { BORDER },
+    );
+    let cx = x + 15;
+    let cy = y + 7;
+    if has_wifi {
+        let label = "WiFi";
+        let w = crate::ubuntu::measure_ubuntu(label, 1);
+        c.draw_text(cx - w / 2, y, label, col);
+    } else {
+        // `<` and `>` chevrons mirrored around the badge center, two 2x2 dots centered between.
+        for d in 0..=3 {
+            c.put_px(x + 5 + d, cy - d, col);
+            c.put_px(x + 5 + d, cy + d, col);
+            c.put_px(x + 24 - d, cy - d, col);
+            c.put_px(x + 24 - d, cy + d, col);
+        }
+        c.fill_rect(cx - 4, cy - 1, 2, 2, col);
+        c.fill_rect(cx + 2, cy - 1, 2, 2, col);
+    }
+    if !connected {
+        // Diagonal strike: link down.
+        c.draw_line(x + 3, y + 11, x + 26, y + 2, WARN_RED);
+    }
 }
 
 /// Draws a compact Topbar Bluetooth rune icon.

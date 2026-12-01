@@ -10,7 +10,10 @@
 //! The wheel walks command history; panels are frosted with the Settings blur strength.
 
 use libdelta_ui::MONO_WIDTH;
-use libdelta_ui::delta_abi::{CLIPBOARD_MAX, KeyCode, SVC_VFS, SysCaps, VfsPartitionStat};
+use libdelta_ui::delta_abi::{
+    CLIPBOARD_MAX, IpcMessage, KbdDiagPacket, KeyCode, MSG_KBD_ACK, MSG_KBD_DIAG, SVC_KBD, SVC_VFS,
+    SysCaps, VfsPartitionStat, pack_msg, unpack_msg,
+};
 use libdelta_ui::gfx::{
     ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BAR_H, BORDER, CYAN, MUTED, OK_GREEN, PANEL,
     PANEL_ALT, TEXT, WARN_RED,
@@ -366,7 +369,39 @@ fn exec_term_cmd<'a>(
                 "  mkdir <dir>, rm <file>, df, sysinfo, dkexstat, dylibs, uname",
                 TEXT,
             );
-            term.println_wrapped("  expand, run <elf>, reboot, shutdown, exit", TEXT);
+            term.println_wrapped("  expand, run <elf>, usbdiag, reboot, shutdown, exit", TEXT);
+        }
+        "usbdiag" | "lsusb" => {
+            let Ok(kbd) = libdelta::service_lookup(SVC_KBD) else {
+                term.println_wrapped("svc.kbd not running", WARN_RED);
+                return None;
+            };
+            term.println_wrapped("USB enumeration log (drv-kbd):", ACCENT);
+            let mut line = 0u8;
+            loop {
+                let mut req_pkt = KbdDiagPacket::empty();
+                req_pkt.line = line;
+                let req = pack_msg(MSG_KBD_DIAG, &req_pkt);
+                let mut reply = IpcMessage::new(0);
+                let Some(pkt) = libdelta::port_call(kbd, &req, &mut reply)
+                    .ok()
+                    .filter(|_| reply.tag == MSG_KBD_ACK && reply.flags == 0)
+                    .and_then(|_| unpack_msg::<KbdDiagPacket>(&reply))
+                else {
+                    term.println_wrapped("(drv-kbd does not support MSG_KBD_DIAG)", WARN_RED);
+                    break;
+                };
+                if line >= pkt.count {
+                    break;
+                }
+                let color = if pkt.text_str().contains("FAIL") {
+                    WARN_RED
+                } else {
+                    TEXT
+                };
+                term.println_wrapped(pkt.text_str(), color);
+                line += 1;
+            }
         }
         "dkexstat" => match libdelta::vfs_readdir(vfs, "/system/Library/Extensions", &mut io_buf) {
             Ok(n) => {
