@@ -6,13 +6,13 @@
 //!
 //! Uses crisp `8x14` monospace rendering, command history, and full VFS/DeltaFS inspection.
 
-use libdelta_ui::calibri::MONO_WIDTH;
+use libdelta_ui::MONO_WIDTH;
 use libdelta_ui::delta_abi::{KeyCode, SVC_VFS, SysCaps, VfsPartitionStat};
 use libdelta_ui::gfx::{
-    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BG, BORDER, CYAN, MUTED, OK_GREEN, PANEL,
+    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BAR_H, BG, BORDER, CYAN, MUTED, OK_GREEN, PANEL,
     PANEL_ALT, TEXT, WARN_RED,
 };
-use libdelta_ui::{ArcSharpStyle, BufWriter, DesktopClient, OsConfig, tr};
+use libdelta_ui::{ArcSharpStyle, BufWriter, DesktopClient, Lang, OsConfig, tr};
 
 const MAX_COLS: usize = 74;
 const SCROLL_LINES: usize = 48;
@@ -129,14 +129,15 @@ fn delta_main() -> usize {
 
     let mut cfg = OsConfig::defaults();
     cfg.load_from_vfs(vfs);
+    register_term_menus(&desktop, cfg.lang);
 
     let mut term = Terminal::new();
     term.println_wrapped(
-        "Hollow Star OS+ Terminal Emulator v0.6.0-rc.2 (Monospace 8x14)",
+        "Hollow Star OS+ Terminal Emulator v0.6.0-rc.2 (Ubuntu / Mono 8x14)",
         ACCENT,
     );
     term.println_wrapped(
-        "Type 'help' for VFS/DeltaFS/system commands, or press [Esc] for Launcher.",
+        "Type 'help' for VFS/DeltaFS/system commands, or [F2] for Menu / [Esc] Desktop.",
         MUTED,
     );
 
@@ -163,6 +164,37 @@ fn delta_main() -> usize {
         term.blink_ticks = 0;
 
         match key {
+            KeyCode::MenuAction => match ch {
+                1 => {
+                    let _ = exec_term_cmd(&mut term, vfs, &caps, "df");
+                    dirty = true;
+                }
+                2 => {
+                    let _ = exec_term_cmd(&mut term, vfs, &caps, "sysinfo");
+                    dirty = true;
+                }
+                3 => {
+                    let _ = exec_term_cmd(&mut term, vfs, &caps, "dkexstat");
+                    dirty = true;
+                }
+                4 => {
+                    term.clear_lines();
+                    dirty = true;
+                }
+                5 => {
+                    desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
+                    return 0;
+                }
+                10 => {
+                    desktop.request_reboot();
+                    return 0;
+                }
+                11 => {
+                    desktop.request_shutdown();
+                    return 0;
+                }
+                _ => {}
+            },
             KeyCode::Esc => {
                 desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
                 return 0;
@@ -225,7 +257,11 @@ fn delta_main() -> usize {
                 if !cmd.is_empty() {
                     term.save_history(cmd.as_bytes());
                     if let Some(target_elf) = exec_term_cmd(&mut term, vfs, &caps, cmd) {
-                        if target_elf.is_empty() {
+                        if target_elf == "__REBOOT__" {
+                            desktop.request_reboot();
+                        } else if target_elf == "__SHUTDOWN__" {
+                            desktop.request_shutdown();
+                        } else if target_elf.is_empty() {
                             desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
                         } else {
                             desktop.request_launch(target_elf, 0);
@@ -269,7 +305,7 @@ fn exec_term_cmd<'a>(
                 "  mkdir <dir>, rm <file>, df, sysinfo, dkexstat, dylibs, uname",
                 TEXT,
             );
-            term.println_wrapped("  expand, run <elf>, exit", TEXT);
+            term.println_wrapped("  expand, run <elf>, reboot, shutdown, exit", TEXT);
         }
         "dkexstat" => match libdelta::vfs_readdir(vfs, "/system/Library/Extensions", &mut io_buf) {
             Ok(n) => {
@@ -467,6 +503,8 @@ fn exec_term_cmd<'a>(
                 return Some(arg);
             }
         }
+        "reboot" | "reset" => return Some("__REBOOT__"),
+        "shutdown" | "poweroff" => return Some("__SHUTDOWN__"),
         "exit" | "quit" => return Some(""),
         _ => {
             term.println_wrapped("Unknown command. Type 'help'.", WARN_RED);
@@ -483,12 +521,13 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
     c.set_origin(0, 0);
     c.clear(BG);
 
-    // Header chrome (Calibri proportional font)
+    let top_y = BAR_H as i32 + 6;
+    // Header chrome (Ubuntu proportional font)
     c.draw_arc_box(
         12,
-        10,
+        top_y,
         w - 24,
-        34,
+        32,
         ArcSharpStyle::cyberdeck_card(),
         PANEL,
         ACCENT_YELLOW,
@@ -496,26 +535,27 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
     );
     c.draw_text(
         24,
-        20,
+        top_y + 9,
         tr(
             lang,
-            "Terminal Emulator (Monospace 8x14)",
-            "Emulator Terminala (Monospace 8x14)",
+            "Terminal Emulator (Mono 8x14)",
+            "Emulator Terminala (Mono 8x14)",
         ),
         ACCENT_YELLOW,
     );
     c.draw_text_right(
         w - 24,
-        20,
-        tr(lang, "[Esc / exit] Desktop", "[Esc / exit] Pulpit"),
+        top_y + 9,
+        tr(lang, "[F2] Menu  [Esc] Desktop", "[F2] Menu  [Esc] Pulpit"),
         MUTED,
     );
 
-    // Console body adapts dynamically to full active display resolution.
-    let body_h = (h - 90).max(160);
+    // Console body adapts dynamically to full active display resolution below persistent Topbar.
+    let body_y = top_y + 38;
+    let body_h = (h - body_y - 30).max(140);
     c.draw_arc_box(
         12,
-        52,
+        body_y,
         w - 24,
         body_h,
         ArcSharpStyle::sharp(),
@@ -524,10 +564,10 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
         BORDER,
     );
 
-    let max_rows = (((body_h - 46) / 17) as usize).clamp(8, SCROLL_LINES);
+    let max_rows = (((body_h - 42) / 17) as usize).clamp(8, SCROLL_LINES);
     let visible = term.count.min(max_rows);
     let skip = term.count.saturating_sub(max_rows);
-    let mut y = 62;
+    let mut y = body_y + 10;
     for i in 0..visible {
         let idx = (term.head + skip + i) % SCROLL_LINES;
         let ln = &term.lines[idx];
@@ -538,7 +578,7 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
     }
 
     // Active prompt line at bottom of terminal viewport
-    let prompt_y = 52 + body_h - 30;
+    let prompt_y = body_y + body_h - 30;
     c.fill_rect(14, prompt_y, w - 28, 24, PANEL_ALT);
     c.draw_mono_text(22, prompt_y + 5, "delta> ", ACCENT_YELLOW);
     let input_str = core::str::from_utf8(&term.input[..term.input_len]).unwrap_or("");
@@ -557,13 +597,38 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
 
     c.draw_text(
         18,
-        h - 26,
+        h - 22,
         tr(
             lang,
-            "[Up/Down] History   [Ctrl+C] Clear line   [Enter] Execute   [F1] Help",
+            "[Up/Down] History   [Ctrl+C] Clear   [Enter] Exec   [F1] Help",
             "[Gora/Dol] Historia   [Ctrl+C] Wyczysc   [Enter] Wykonaj   [F1] Pomoc",
         ),
         MUTED,
     );
     let _ = APP_W;
+}
+
+fn register_term_menus(desktop: &DesktopClient, lang: Lang) {
+    let shell_items = [
+        (1, tr(lang, "Disk Usage (df)", "Miejsce (df)")),
+        (2, tr(lang, "System Summary (sysinfo)", "System (sysinfo)")),
+        (
+            3,
+            tr(
+                lang,
+                "Kernel Extensions (dkexstat)",
+                "Rozszerzenia (dkexstat)",
+            ),
+        ),
+        (4, tr(lang, "Clear Terminal", "Wyczysc ekran")),
+        (5, tr(lang, "Exit to Desktop", "Wyjdz na Pulpit")),
+    ];
+    let power_items = [
+        (10, tr(lang, "Reboot / Reset", "Uruchom ponownie")),
+        (11, tr(lang, "Shut Down", "Wylacz")),
+    ];
+    desktop.set_contextual_menus(&[
+        (tr(lang, "Shell", "Powłoka"), &shell_items),
+        (tr(lang, "Power", "Zasilanie"), &power_items),
+    ]);
 }

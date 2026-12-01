@@ -5,12 +5,12 @@
 pub extern crate libdelta;
 pub use libdelta::delta_abi;
 
-pub mod calibri;
 pub mod client;
 pub mod fx;
 pub mod gfx;
 pub mod i18n;
 pub mod icons;
+pub mod ubuntu;
 
 pub use client::DesktopClient;
 pub use fx::{
@@ -22,9 +22,10 @@ pub use i18n::{
     BufWriter, DEFAULT_PINNED_MASK, DISPLAY_MODES, Lang, OsConfig, tr, wireless_enabled,
 };
 pub use icons::{
-    IconKind, draw_battery_icon, draw_bluetooth_icon, draw_icon_2x, draw_launcher_grid_icon,
-    draw_network_icon, draw_rich_icon,
+    IconKind, draw_battery_icon, draw_bluetooth_icon, draw_icon_2x, draw_network_icon,
+    draw_power_icon, draw_rich_icon, draw_start_pill,
 };
+pub use ubuntu::{FONT_HEIGHT, MONO_WIDTH, measure_ubuntu};
 
 /// Sleeps for at least `ms` real milliseconds using 1 ms kernel timer ticks while yielding CPU.
 pub fn sleep_ms(ms: u64) {

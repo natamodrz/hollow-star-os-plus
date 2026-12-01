@@ -2,8 +2,9 @@
 
 use crate::delta_abi::{
     DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, MSG_DESKTOP_CONNECT,
-    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT,
-    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MODE, SVC_DESKTOP, pack_msg, unpack_msg,
+    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_OPEN_MENU, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
+    MSG_DESKTOP_SET_MODE, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, SVC_DESKTOP, pack_msg, unpack_msg,
 };
 use crate::gfx::{Canvas, FB_H, FB_W};
 
@@ -149,6 +150,72 @@ impl DesktopClient {
     /// Asks the compositor to reset cleanly to the Desktop (`Launcher.hsapp`).
     pub fn request_exit_to_shell(&self) {
         let req = pack_msg(MSG_DESKTOP_EXIT_TO_SHELL, &DesktopPacket::empty());
+        let mut reply = IpcMessage::new(0);
+        let _ = libdelta::port_call(self.port_cap, &req, &mut reply);
+    }
+
+    /// Clears all contextual Topbar menus registered by the current application.
+    pub fn clear_menus(&self) {
+        let pkt = DesktopPacket::empty();
+        let req = pack_msg(MSG_DESKTOP_SET_MENU, &pkt);
+        let mut reply = IpcMessage::new(0);
+        let _ = libdelta::port_call(self.port_cap, &req, &mut reply);
+    }
+
+    /// Registers a contextual Topbar menu tab (`slot` = `1..=3`) for the active application.
+    pub fn add_menu(&self, slot: u8, title: &str) {
+        let mut pkt = DesktopPacket::with_text(title.as_bytes());
+        pkt.reserved = slot;
+        pkt.key_kind = 1;
+        let req = pack_msg(MSG_DESKTOP_SET_MENU, &pkt);
+        let mut reply = IpcMessage::new(0);
+        let _ = libdelta::port_call(self.port_cap, &req, &mut reply);
+    }
+
+    /// Appends a clickable/selectable action item to contextual menu tab `slot` (`1..=3`).
+    pub fn add_menu_item(&self, slot: u8, action_id: u8, label: &str) {
+        let mut pkt = DesktopPacket::with_text(label.as_bytes());
+        pkt.reserved = slot;
+        pkt.key_kind = 0;
+        pkt.arg = u64::from(action_id);
+        let req = pack_msg(MSG_DESKTOP_SET_MENU, &pkt);
+        let mut reply = IpcMessage::new(0);
+        let _ = libdelta::port_call(self.port_cap, &req, &mut reply);
+    }
+
+    /// Replaces all contextual Topbar menu tabs (`up to 3`) and their items atomically.
+    pub fn set_contextual_menus(&self, menus: &[(&str, &[(u8, &str)])]) {
+        self.clear_menus();
+        for (idx, (title, items)) in menus.iter().take(3).enumerate() {
+            let slot = (idx + 1) as u8;
+            self.add_menu(slot, title);
+            for &(action_id, label) in *items {
+                self.add_menu_item(slot, action_id, label);
+            }
+        }
+    }
+
+    /// Opens the persistent Topbar menu dropdown from the active application (`[F2]` / `Tab`).
+    pub fn open_topbar_menu(&self) {
+        let req = pack_msg(MSG_DESKTOP_OPEN_MENU, &DesktopPacket::empty());
+        let mut reply = IpcMessage::new(0);
+        let _ = libdelta::port_call(self.port_cap, &req, &mut reply);
+    }
+
+    /// Requests the compositor to reboot the system cleanly (`PowerControl::Reboot`).
+    pub fn request_reboot(&self) {
+        let mut pkt = DesktopPacket::empty();
+        pkt.arg = POWER_CMD_REBOOT as u64;
+        let req = pack_msg(MSG_DESKTOP_POWER, &pkt);
+        let mut reply = IpcMessage::new(0);
+        let _ = libdelta::port_call(self.port_cap, &req, &mut reply);
+    }
+
+    /// Requests the compositor to shut down / halt the system cleanly (`PowerControl::Shutdown`).
+    pub fn request_shutdown(&self) {
+        let mut pkt = DesktopPacket::empty();
+        pkt.arg = POWER_CMD_SHUTDOWN as u64;
+        let req = pack_msg(MSG_DESKTOP_POWER, &pkt);
         let mut reply = IpcMessage::new(0);
         let _ = libdelta::port_call(self.port_cap, &req, &mut reply);
     }

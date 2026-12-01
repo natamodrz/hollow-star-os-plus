@@ -1133,6 +1133,12 @@ impl Dwc2Host {
 fn emit_hid_usage(usage: u8, mods: u8, queue: &mut KeyQueue) {
     let shift = (mods & 0x22) != 0;
     let ctrl = (mods & 0x11) != 0;
+    let alt = (mods & 0x44) != 0;
+
+    if alt && usage == 0x2B {
+        queue.push(KeyCode::AltTab, 0);
+        return;
+    }
 
     if ctrl {
         match usage {

@@ -4,8 +4,8 @@ use core::mem::size_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use delta_abi::{
-    AudioMmioInfo, FbMmioInfo, IpcMessage, SdMmioInfo, SysCaps, SyscallId, UartMmioInfo,
-    UsbMmioInfo, errno,
+    AudioMmioInfo, FbMmioInfo, IpcMessage, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, SdMmioInfo,
+    SysCaps, SyscallId, UartMmioInfo, UsbMmioInfo, errno,
 };
 use hal_core::{InterruptController, PAGE_SIZE, Timer};
 
@@ -82,6 +82,11 @@ pub fn dispatch(tf: &TrapFrame) -> isize {
                 Err(e) => e,
             }
         }
+        SyscallId::PowerControl => match a0 {
+            POWER_CMD_REBOOT => board::reboot(),
+            POWER_CMD_SHUTDOWN => board::shutdown(),
+            _ => errno::EINVAL,
+        },
         SyscallId::PortCreate => match ipc::port_create(pid, tid, a0) {
             Ok(cap) => cap as isize,
             Err(e) => e,

@@ -6,7 +6,8 @@
 
 use libdelta_ui::delta_abi::{KeyCode, SVC_VFS, SysCaps};
 use libdelta_ui::gfx::{
-    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BG, BORDER, CYAN, MUTED, OK_GREEN, PANEL, TEXT,
+    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BAR_H, BG, BORDER, CYAN, MUTED, OK_GREEN, PANEL,
+    TEXT,
 };
 use libdelta_ui::{ArcSharpStyle, BufWriter, DesktopClient, Lang, OsConfig, tr, wireless_enabled};
 
@@ -20,6 +21,7 @@ fn delta_main() -> usize {
 
     let mut cfg = OsConfig::defaults();
     cfg.load_from_vfs(vfs);
+    register_setup_menus(&desktop, cfg.lang);
 
     let mut step = 0usize; // 0: Language, 1: Clock, 2: Ready
     let mut time_field = 0usize; // 0: Hours, 1: Minutes
@@ -36,6 +38,44 @@ fn delta_main() -> usize {
             libdelta_ui::sleep_ms(16);
             continue;
         };
+
+        if key == KeyCode::MenuAction {
+            match ch {
+                1 => {
+                    cfg.lang = if cfg.lang == Lang::En {
+                        Lang::Pl
+                    } else {
+                        Lang::En
+                    };
+                    cfg.save_to_vfs(vfs);
+                    register_setup_menus(&desktop, cfg.lang);
+                    desktop.notify_config_updated();
+                    dirty = true;
+                }
+                2 => {
+                    if step < 2 {
+                        step += 1;
+                        dirty = true;
+                    } else {
+                        cfg.setup_done = true;
+                        cfg.save_to_vfs(vfs);
+                        desktop.notify_config_updated();
+                        desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
+                        return 0;
+                    }
+                }
+                10 => {
+                    desktop.request_reboot();
+                    return 0;
+                }
+                11 => {
+                    desktop.request_shutdown();
+                    return 0;
+                }
+                _ => {}
+            }
+            continue;
+        }
 
         if key == KeyCode::Esc && cfg.setup_done {
             desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
@@ -169,7 +209,7 @@ fn render_setup(
     c.set_origin(0, 0);
     c.clear(BG);
     let ox = ((c.width as i32) - 640) / 2;
-    let oy = ((c.height as i32) - 452) / 2;
+    let oy = BAR_H as i32 + ((c.height as i32 - BAR_H as i32 - 446).max(0)) / 2;
     c.set_origin(ox, oy);
 
     // Outer setup card
@@ -457,12 +497,27 @@ fn render_setup(
                 341,
                 tr(
                     lang,
-                    "[Enter] Open Hollow Star Launcher",
-                    "[Enter] Otworz Launcher Hollow Star",
+                    "[Enter] Open Hollow Star Desktop",
+                    "[Enter] Otworz Pulpit Hollow Star",
                 ),
                 ACCENT,
                 1,
             );
         }
     }
+}
+
+fn register_setup_menus(desktop: &DesktopClient, lang: Lang) {
+    let setup_items = [
+        (1, tr(lang, "Switch EN / PL", "Zmien EN / PL")),
+        (2, tr(lang, "Next Step / Finish", "Nastepny krok")),
+    ];
+    let power_items = [
+        (10, tr(lang, "Reboot / Reset", "Uruchom ponownie")),
+        (11, tr(lang, "Shut Down", "Wylacz")),
+    ];
+    desktop.set_contextual_menus(&[
+        (tr(lang, "Setup", "Konfiguracja"), &setup_items),
+        (tr(lang, "Power", "Zasilanie"), &power_items),
+    ]);
 }

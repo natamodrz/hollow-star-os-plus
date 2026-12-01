@@ -15,7 +15,7 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 | Etap | Nazwa | Status | Kluczowy cel |
 | :--- | :--- | :--- | :--- |
 | **TBA-0** | Naprawa klawiatury (`bug-no3`) & Myszka USB HID | Planowany (Priorytet HW) | Działająca klawiatura USB na fizycznym RPi 3B (`drv-kbd` / DWC2) + pełna obsługa myszki (kursor, klikanie, scroll, drag) |
-| **TBA-1** | Boot Logo, Wybór Rozdzielczości, Nowy Pulpit, Topbar, Dock & Mini-Launcher | Wdrożony *(czeka na test QEMU/HW)* | **Boot logo** podczas startu, **wybór rozdzielczości**, Pulpit (zegar+data), Topbar (menu po prawej, statusy po lewej, brak `CYBERDECK`), Dock LD róg (`3×3` + przypięte), okienkowy Launcher na środku, tryb 1 aplikacji fullscreen, blur, animacje i kolorowe ikony z głębią |
+| **TBA-1** | Boot Logo, Wybór Rozdzielczości, Pulpit, Stały Topbar z menu aplikacji, Dock Start, Ubuntu & Zasilanie | Wdrożony *(QEMU zweryfikowany)* | **Boot logo** podczas startu, **wybór rozdzielczości**, czcionka proporcjonalna inspirowana **Ubuntu**, Pulpit (zegar+data), **stały Topbar** (po **lewej**: `★` z Reset/Wyłącz + menu kontekstowe otwartej aplikacji; po **prawej**: czas/data, bateria, Wi-Fi/Ethernet `<..>`, Bluetooth; brak `CYBERDECK`), Dock LD róg (`[★ Start]` + przypięte), okienko Start na środku, tryb 1 aplikacji ukrywający Dock (z Topbarem), liczniki `.hsapp`/`.dkex` w `Sys Info`, blur, animacje i kolorowe ikony z głębią |
 | **TBA-2** | DWM & Renderowanie GPU (`V3D`) | Planowany | Desktop Window Manager (`dwm`) z akceleracją sprzętową VideoCore IV (`drv-v3d`), sprzętowym blurem, kursorem, kompozycją i animacjami 60 FPS (z fallbackiem CPU pod QEMU) |
 | **TBA-3** | Framework **Neutron** (z **CSS-podobnym** stylowaniem UI) | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (`libneutron.dylib`), w tym projektowanie wyglądu zbliżone do stron WWW (**CSS** layout/kolory/blur/animacje) |
 | **TBA-4** | System Multiuser (`root` & Użytkownicy) + **Ekran logowania** | Planowany | Konta `root` (`UID 0`) i użytkowników (`UID >= 1000`), pełny graficzny **ekran logowania** po Boot Logo, izolacja `/user/home/<user>` i uprawnień `Process`/`IPC`/`DeltaFS` |
@@ -47,36 +47,34 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
 
 ---
 
-### TBA-1 — Boot Logo, Wybór Rozdzielczości, Nowy Pulpit, Topbar, Dock & Mini-Launcher *(Wdrożony — czeka na test QEMU/HW)*
-Odświeżenie startu systemu, elastyczności wyświetlania oraz przeprojektowanie powłoki graficznej (`apps/compositor`, `apps/launcher`, `drivers/drv-fb`, `userland/libdelta-ui`) na nowoczesny, czysty interfejs z efektem **frosted blur** i płynnymi **animacjami**:
+### TBA-1 — Boot Logo, Wybór Rozdzielczości, Pulpit, Stały Topbar, Dock Start, Czcionka Ubuntu & Wyłącz/Reset *(Wdrożony)*
+Odświeżenie startu systemu, elastyczności wyświetlania oraz przeprojektowanie powłoki graficznej (`apps/compositor`, `apps/launcher`, `drivers/drv-fb`, `userland/libdelta-ui`) na nowoczesny, czysty interfejs z efektem **frosted blur**, płynnymi **animacjami** i czcionką **Ubuntu**:
 
 - **Boot Logo (ekran startowy):**
   - Natychmiast po uruchomieniu `drv-fb` wyświetlenie eleganckiego **Boot Logo** (5-ramienna wklęsło-łukowa gwiazda Hollow Star w kolorze `#F4B41A` / `#FFD166` na tle `#131926`, delikatna animacja rozjaśniania / pasek postępu inicjalizacji usług `init`/`vfsd`/`drv-kbd`) zamiast surowych logów tekstowych, z płynnym przejściem do ekranu logowania / `1st Setup` / Pulpitu.
 - **Wybór rozdzielczości ekranu:**
   - Dynamiczne przełączanie rozdzielczości w `drv-fb` (poprzez VideoCore IV Mailbox `SET_PHYSICAL_DISPLAY` / `SET_VIRTUAL_BUFFER` + realokacja współdzielonego bufora `Shm`) oraz integracja w **Settings -> Display** i DWM.
-  - Predefiniowane tryby (np. `640×480`, `800×480` cyberdeck/PDA, `1024×600`, `1280×720`, `1920×1080`) + automatyczne skalowanie/układ elementów UI oraz zapis wybranej rozdzielczości w `/user/config/os.cfg` (z bezpiecznym fallbackiem przy starcie).
-- **Pulpit (Desktop) i oprawa wizualna (Kolor, Głębia i Realizm):**
-  - **Koniec ze zbyt minimalistycznym wyglądem:** ikony aplikacji i systemu zyskują **więcej koloru, głębi (depth), wielowarstwowych gradientów, miękkich cieni i realizmu** (subtelna trójwymiarowość i światłocień zamiast płaskich piktogramów).
-  - **Pipeline autorskich assetów (`assets/` -> `.hsapp` / `/system/media/`):** natywne wczytywanie dostarczonych przez twórcę ikon PNG (RGBA 32-bit z kanałem alfa), własnych tapet pulpitu oraz efektów dźwiękowych (`.wav` dla boot chime, kliknięć, powiadomień) bez konieczności ręcznego kodowania pikseli w Ruście.
-  - Czyste tło z autorską tapetą (z paletą spójną z Golden Yellow `#F4B41A` / `#FFD166` i slate `#131926`), bez przeładowania widżetami.
-  - **Wyłącznie duży zegar** wyśrodkowany prawie na samej górze ekranu oraz **data bezpośrednio pod zegarem**.
-- **Topbar (widoczny wyłącznie na Pulpicie i przy otwartym Launcherze):**
+  - Predefiniowane tryby (`640×480`, `800×480` cyberdeck/PDA, `800×600`, `1024×600`, `1280×720`) + automatyczne skalowanie/układ elementów UI oraz zapis wybranej rozdzielczości w `/user/config/os.cfg` (z bezpiecznym fallbackiem przy starcie).
+- **Pulpit (Desktop) i oprawa wizualna (Czcionka Ubuntu, Kolor, Głębia i Realizm):**
+  - **Czcionka inspirowana Ubuntu (`userland/libdelta-ui/src/ubuntu.rs`):** proporcjonalna czcionka UI `14px` z pełnym zakresem ASCII i polskimi znakami (oraz `8x14` Monospace w Terminalu).
+  - **Koniec ze zbyt minimalistycznym wyglądem:** ikony aplikacji i systemu zyskują **więcej koloru, głębi (depth), wielowarstwowych gradientów, miękkich cieni i realizmu**.
+  - **Pipeline autorskich assetów (`assets/` -> `.hsapp` / `/system/media/`):** natywne wczytywanie ikon PNG/tapet/efektów `.wav` zaplanowane w **TBA-11** bez ręcznego kodowania pikseli.
+  - **Wyłącznie duży zegar** wyśrodkowany prawie na samej górze ekranu oraz **data bezpośrednio pod zegarem** na czystej tapecie.
+- **Stały Topbar (widoczny na Pulpicie oraz wewnątrz otwartych aplikacji, ukryty tylko podczas Boot Logo):**
   - **Usunięcie napisu `CYBERDECK`** z paska górnego oraz interfejsu.
-  - **Strona prawa Topbara — menu systemowe:** w stylu klasycznego paska desktopowego (`Logo Hollow Star`, `Plik`, `Edycja`, itd. w wersji `EN`/`PL` — otwierane rozwijane menu z animacją i blurem).
-  - **Strona lewa Topbara — ikony statusu:** czas i data, poziom naładowania baterii, stan sieci **Wi-Fi / Ethernet (`<..>`)** oraz **Bluetooth** (z zachowaniem wykrywania możliwości sprzętowych przez `GetSysCaps`, aby sterowniki bez sprzętu raportowały stan czysto bez blokowania bootowania).
+  - **Strona lewa Topbara — menu systemowe i kontekstowe aplikacji:** `[★ Logo]` (w tym **Reboot / Reset** oraz **Shut Down / Wyłącz** przez `SyscallId::PowerControl = 6` i rejestr watchdog `BCM2837 PM`) + dynamiczne zakładki menu kontekstowego aktywnej aplikacji (`MSG_DESKTOP_SET_MENU = 0x709` -> `KeyCode::MenuAction = 18`, otwierane skrótem `[F2]` z dowolnego miejsca).
+  - **Strona prawa Topbara — ikony statusu:** czas i data, poziom naładowania baterii, stan sieci **Wi-Fi / Ethernet (`<..>`)** oraz **Bluetooth** (z zachowaniem wykrywania możliwości sprzętowych przez `GetSysCaps`).
 - **Dock (lewy dolny róg Pulpitu):**
-  - Zakotwiczony w **lewym dolnym rogu** ekranu z półprzezroczystym tłem i efektem **frosted blur** oraz subtelnymi zaokrągleniami (bez wcięć w narożnikach).
-  - Pierwszy przycisk: **ikona Launchera w formie siatki `3×3` oddzielonych od siebie kostek/kwadratów**.
-  - Obok ikony Launchera: **`{przypięte aplikacje}`** (ikony przypiętych `.hsapp` z efektem powiększenia/podświetlenia fokusu przy najechaniu myszką lub nawigacji klawiaturą).
-- **Okno Launchera:**
-  - Zamiast pełnoekranowego ekranu, Launcher otwiera się **po środku ekranu w małym, eleganckim okienku** z zaokrąglonymi narożnikami, rozmytym tłem (**blur**) oraz płynną **animacją** pojawienia się/skali.
-  - Umożliwia szybkie uruchamianie i przypinanie/odpinanie aplikacji `.hsapp` (zarówno myszką, jak i klawiaturą).
-- **Tryb aplikacji — Jedna aplikacja na pełnym ekranie:**
-  - Jednocześnie widoczna i aktywna na ekranie może być **tylko 1 aplikacja**.
-  - Uruchomiona aplikacja **zakrywa cały ekran** — **ukrywa zarówno Topbar, jak i Dock** (płynne przejście animacją z okna/docka do trybu fullscreen).
-  - Dedykowany skrót systemowy (np. `Super`/`Home` lub określona kombinacja w `svc.desktop`) płynnie zwija aplikację z powrotem na Pulpit (przekazując ją do mechanizmu tła z **TBA-6**).
+  - Zakotwiczony w **lewym dolnym rogu** ekranu z półprzezroczystym tłem, efektem **frosted blur** i subtelnymi zaokrągleniami.
+  - Pierwszy przycisk: czytelna pastylka **`[★ Start]`** (zamiast siatki `3×3`) + `{przypięte aplikacje}` obok separatora.
+- **Okno Start & Telemetria w System Info:**
+  - Okno **Start** otwiera się **po środku ekranu** w małym okienku z zaokrąglonymi narożnikami, rozmytym tłem (**blur**) oraz płynną **animacją** pojawienia się.
+  - Liczniki paczek `.hsapp`, rozszerzeń `.dkex` oraz bibliotek `.dylib` zostały przeniesione z Launchera bezpośrednio do aplikacji **`Sys Info`**.
+- **Tryb aplikacji — Jedna aplikacja + stały Topbar (bez Docka):**
+  - Jednocześnie widoczna i aktywna może być **tylko 1 aplikacja**, wypełniając cały obszar poniżej stałego **Topbara** (który pozostaje widoczny dla jej menu kontekstowych), całkowicie ukrywając **Dock**.
+  - W menu `★`, w menu kontekstowym aplikacji, w `Ustawieniach` oraz w `Terminalu` (`reboot`/`shutdown`) dostępne są opcje **wyłączenia i resetu** systemu.
 - **Kryterium akceptacji:**
-  - `./delta.sh ci` + zrzuty QEMU (`screendump`) potwierdzające: widoczne Boot Logo przy starcie, możliwość zmiany rozdzielczości z zapisem do konfiguracji, brak napisu `CYBERDECK`, właściwy układ Topbara (menu po prawej, statusy po lewej), duży zegar + data na środku góry Pulpitu, Dock w lewym dolnym rogu (`3×3` kostki + przypięte appki), wyśrodkowane małe okno Launchera z blurem oraz pełnoekranowe uruchomienie aplikacji ukrywające Topbar i Dock.
+  - `./delta.sh ci` + zrzuty QEMU (`screendump`) potwierdzające: widoczne Boot Logo przy starcie, możliwość zmiany rozdzielczości z zapisem do konfiguracji, brak napisu `CYBERDECK`, czcionkę Ubuntu, właściwy układ stałego Topbara (po lewej `★` z Reset/Wyłącz + menu kontekstowe aplikacji, po prawej statusy), duży zegar + data na środku góry Pulpitu, Dock w lewym dolnym rogu (`[★ Start]` + przypięte appki), wyśrodkowane małe okno Start z blurem oraz liczniki `.hsapp`/`.dkex`/`.dylib` przeniesione do `Sys Info`.
 
 ---
 

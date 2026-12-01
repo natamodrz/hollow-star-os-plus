@@ -9,7 +9,8 @@
 use board_raspi3b::{
     ARM_LOCAL_BASE, ARM_LOCAL_SIZE, ActiveConsole, EMMC_BASE, EMMC_IRQ, MAILBOX_BASE,
     PERIPHERAL_BASE, PERIPHERAL_SIZE, PWM_BASE, Raspi3bBoard, USB_DWC2_BASE, USB_DWC2_IRQ,
-    USB_DWC2_SIZE, VC_BUS_ALIAS_OFFSET, bcm2837_wake_secondary_core, halt_forever, irq, timer,
+    USB_DWC2_SIZE, VC_BUS_ALIAS_OFFSET, bcm2837_reboot, bcm2837_shutdown,
+    bcm2837_wake_secondary_core, halt_forever, irq, timer,
 };
 use hal_core::{Board, BoardInfo, MemoryKind, MemoryRegion, PAGE_SIZE, SmpError};
 
@@ -54,6 +55,16 @@ impl Raspi02wBoard {
 
     pub const fn timer_handle() -> timer::ArmGenericTimer {
         Raspi3bBoard::timer_handle()
+    }
+
+    /// Triggers a hardware SoC reset via the shared BCM2837 PM watchdog.
+    pub fn reboot() -> ! {
+        bcm2837_reboot()
+    }
+
+    /// Signals Raspberry Pi firmware halt / power-down and parks the CPU.
+    pub fn shutdown() -> ! {
+        bcm2837_shutdown()
     }
 }
 
@@ -135,5 +146,13 @@ impl Board for Raspi02wBoard {
 
     fn halt(&self) -> ! {
         halt_forever()
+    }
+
+    fn reboot(&self) -> ! {
+        bcm2837_reboot()
+    }
+
+    fn shutdown(&self) -> ! {
+        bcm2837_shutdown()
     }
 }

@@ -13,8 +13,9 @@ use core::panic::PanicInfo;
 use delta_abi::{
     AudioMmioInfo, DmaPageInfo, FbMmioInfo, IpcMessage, MSG_UART_WRITE, MSG_VFS_EXPAND_USER,
     MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_STAT,
-    MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_UART, SVC_VFS, SdMmioInfo, SysCaps, SyscallId,
-    UartMmioInfo, UsbMmioInfo, VfsPacket, VfsPartitionStat, pack_msg, unpack_msg,
+    MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, SVC_UART, SVC_VFS,
+    SdMmioInfo, SysCaps, SyscallId, UartMmioInfo, UsbMmioInfo, VfsPacket, VfsPartitionStat,
+    pack_msg, unpack_msg,
 };
 
 /// Raw AArch64 `svc #0` with up to 4 arguments.
@@ -92,6 +93,22 @@ pub fn sys_caps() -> Result<SysCaps, isize> {
         0,
     ))?;
     Ok(caps)
+}
+
+/// Triggers an immediate hardware SoC reboot via the Delta Kernel power syscall.
+pub fn reboot() -> ! {
+    let _ = syscall4(SyscallId::PowerControl, POWER_CMD_REBOOT, 0, 0, 0);
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Signals platform power-off / halt via the Delta Kernel power syscall.
+pub fn shutdown() -> ! {
+    let _ = syscall4(SyscallId::PowerControl, POWER_CMD_SHUTDOWN, 0, 0, 0);
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 /// Creates an IPC port with `capacity` queued messages and returns its capability handle.

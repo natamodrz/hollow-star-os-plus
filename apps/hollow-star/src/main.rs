@@ -17,8 +17,8 @@ use libdelta_ui::delta_abi::{
     SVC_FB, SVC_VFS, SysCaps, VfsPartitionStat, pack_msg, unpack_msg,
 };
 use libdelta_ui::gfx::{
-    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL,
-    PANEL_ALT, TEXT,
+    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BAR_H, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN,
+    PANEL, PANEL_ALT, TEXT,
 };
 use libdelta_ui::{
     ArcSharpStyle, BufWriter, DISPLAY_MODES, DesktopClient, Lang, OsConfig, tr, wireless_enabled,
@@ -57,6 +57,9 @@ struct AppState {
     caps: SysCaps,
     cfg: OsConfig,
     temp_mc: u32,
+    bundle_count: u32,
+    dkex_count: u32,
+    dylib_count: u32,
     mode: AppMode,
     in_gameplay: bool,
     // Notes
@@ -104,6 +107,9 @@ impl AppState {
             caps,
             cfg,
             temp_mc: query_soc_temp_mc(fb_port).unwrap_or(42_000),
+            bundle_count: 0,
+            dkex_count: 0,
+            dylib_count: 0,
             mode: AppMode::from_arg(arg),
             in_gameplay: false,
             note_buf: [0; 512],
@@ -130,9 +136,17 @@ impl AppState {
             settings_sel: 0,
         };
         s.file_dir[0] = b'/';
+        s.refresh_counts();
         s.load_note("/user/notes/welcome.md");
         s.set_calc_default();
         s
+    }
+
+    fn refresh_counts(&mut self) {
+        self.dkex_count = count_entries(self.vfs, "/system/Library/Extensions", ".dkex");
+        self.dylib_count = count_entries(self.vfs, "/system/lib", ".dylib");
+        self.bundle_count = count_entries(self.vfs, "/system/apps", ".hsapp")
+            + count_entries(self.vfs, "/user/apps", ".hsapp");
     }
 
     fn load_note(&mut self, path: &'static str) {
@@ -190,6 +204,7 @@ fn delta_main() -> usize {
     cfg.load_from_vfs(vfs);
 
     let mut app = AppState::new(vfs, fb_port, audio, caps, cfg, desktop.launch_arg);
+    register_mode_menus(&desktop, app.mode, app.cfg.lang);
     let mut dirty = true;
 
     loop {
@@ -239,6 +254,132 @@ fn delta_main() -> usize {
             continue;
         }
 
+        if key == KeyCode::MenuAction {
+            match ch {
+                90 => {
+                    desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
+                    return 0;
+                }
+                91 => {
+                    desktop.request_reboot();
+                    return 0;
+                }
+                92 => {
+                    desktop.request_shutdown();
+                    return 0;
+                }
+                1 => match app.mode {
+                    AppMode::SysInfo => {
+                        app.caps = libdelta::sys_caps().unwrap_or(app.caps);
+                        app.temp_mc = query_soc_temp_mc(app.fb_port).unwrap_or(app.temp_mc);
+                        app.refresh_counts();
+                        dirty = true;
+                    }
+                    AppMode::Notes => {
+                        app.save_note();
+                        dirty = true;
+                    }
+                    AppMode::Files => {
+                        activate_file_entry(&mut app);
+                        dirty = true;
+                    }
+                    AppMode::Media => {
+                        app.media_playing = true;
+                        render_app(&mut desktop.canvas, &app);
+                        desktop.present();
+                        play_demo_track(
+                            app.audio,
+                            app.media_track,
+                            app.cfg.volume,
+                            app.cfg.audio_route,
+                        );
+                        app.media_playing = false;
+                        dirty = true;
+                    }
+                    AppMode::Calc => {
+                        app.calc_fraction = !app.calc_fraction;
+                        app.eval_calc();
+                        dirty = true;
+                    }
+                    AppMode::GamesMenu => {
+                        let gid = match app.game_menu_sel {
+                            0 => GameId::Brick,
+                            1 => GameId::Tetris,
+                            _ => GameId::Racing,
+                        };
+                        app.game.reset(gid);
+                        app.in_gameplay = true;
+                    }
+                    AppMode::Settings => {
+                        adjust_setting(&mut app.cfg, 0, 1);
+                        app.cfg.save_to_vfs(app.vfs);
+                        register_mode_menus(&desktop, app.mode, app.cfg.lang);
+                        desktop.notify_config_updated();
+                        dirty = true;
+                    }
+                },
+                2 => match app.mode {
+                    AppMode::Notes => {
+                        app.load_note("/user/notes/scratch.md");
+                        app.note_len = 0;
+                        app.note_status = tr(app.cfg.lang, "New note", "Nowa notatka");
+                        dirty = true;
+                    }
+                    AppMode::Files => {
+                        pop_dir_segment(&mut app.file_dir, &mut app.file_dir_len);
+                        app.file_sel = 0;
+                        app.file_preview_len = 0;
+                        dirty = true;
+                    }
+                    AppMode::Media => {
+                        app.media_track = (app.media_track + 1) % 3;
+                        dirty = true;
+                    }
+                    AppMode::Calc => {
+                        app.set_calc_default();
+                        dirty = true;
+                    }
+                    AppMode::GamesMenu => {
+                        app.game_menu_sel = (app.game_menu_sel + 1) % 3;
+                        dirty = true;
+                    }
+                    AppMode::Settings => {
+                        adjust_setting(&mut app.cfg, 4, 1);
+                        app.cfg.save_to_vfs(app.vfs);
+                        let _ = desktop
+                            .set_resolution(u32::from(app.cfg.res_w), u32::from(app.cfg.res_h));
+                        desktop.notify_config_updated();
+                        dirty = true;
+                    }
+                    AppMode::SysInfo => {}
+                },
+                3 => match app.mode {
+                    AppMode::Notes => {
+                        app.note_find_active = !app.note_find_active;
+                        dirty = true;
+                    }
+                    AppMode::Files => {
+                        let _ = libdelta::vfs_expand_user(app.vfs, 0);
+                        dirty = true;
+                    }
+                    AppMode::Calc => {
+                        app.calc_len = 0;
+                        app.calc_res_len = 0;
+                        dirty = true;
+                    }
+                    AppMode::Settings => {
+                        app.cfg.setup_done = false;
+                        app.cfg.save_to_vfs(app.vfs);
+                        desktop.notify_config_updated();
+                        dirty = true;
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+            continue;
+        }
+
         match app.mode {
             AppMode::SysInfo => match key {
                 KeyCode::Esc | KeyCode::Enter => {
@@ -248,6 +389,7 @@ fn delta_main() -> usize {
                 KeyCode::Char if ch == b'r' || ch == b'R' => {
                     app.caps = libdelta::sys_caps().unwrap_or(app.caps);
                     app.temp_mc = query_soc_temp_mc(app.fb_port).unwrap_or(app.temp_mc);
+                    app.refresh_counts();
                     dirty = true;
                 }
                 _ => {}
@@ -464,6 +606,9 @@ fn delta_main() -> usize {
                 KeyCode::Left => {
                     adjust_setting(&mut app.cfg, app.settings_sel, -1);
                     app.cfg.save_to_vfs(app.vfs);
+                    if app.settings_sel == 0 {
+                        register_mode_menus(&desktop, app.mode, app.cfg.lang);
+                    }
                     if app.settings_sel == 4 {
                         let _ = desktop
                             .set_resolution(u32::from(app.cfg.res_w), u32::from(app.cfg.res_h));
@@ -474,6 +619,9 @@ fn delta_main() -> usize {
                 KeyCode::Right | KeyCode::Enter => {
                     adjust_setting(&mut app.cfg, app.settings_sel, 1);
                     app.cfg.save_to_vfs(app.vfs);
+                    if app.settings_sel == 0 {
+                        register_mode_menus(&desktop, app.mode, app.cfg.lang);
+                    }
                     if app.settings_sel == 4 {
                         let _ = desktop
                             .set_resolution(u32::from(app.cfg.res_w), u32::from(app.cfg.res_h));
@@ -531,7 +679,7 @@ fn render_app(c: &mut Canvas, app: &AppState) {
     c.set_origin(0, 0);
     c.clear(BG);
     let ox = ((c.width as i32) - 640) / 2;
-    let oy = ((c.height as i32) - 452) / 2;
+    let oy = BAR_H as i32 + ((c.height as i32 - BAR_H as i32 - 446).max(0)) / 2;
     c.set_origin(ox, oy);
 
     if app.in_gameplay {
@@ -576,11 +724,11 @@ fn render_sysinfo(c: &mut Canvas, app: &AppState, lang: Lang) {
     draw_app_header(
         c,
         tr(lang, "System Info & Telemetry", "Informacje o Systemie"),
-        "[R] Refresh  [Esc] Launcher",
+        "[R] Refresh  [F2] Menu  [Esc] Desktop",
     );
     c.draw_box(16, 62, (APP_W - 32) as i32, 370, PANEL, BORDER);
 
-    c.draw_text(34, 82, app.caps.board_name_str(), ACCENT);
+    c.draw_text(34, 76, app.caps.board_name_str(), ACCENT);
 
     let mut line = [0u8; 80];
     let mut w = BufWriter::new(&mut line);
@@ -589,7 +737,7 @@ fn render_sysinfo(c: &mut Canvas, app: &AppState, lang: Lang) {
         "Architecture: ARM64 (4x Cortex-A53 SMP) | EL0 Microkernel",
         "Architektura: ARM64 (4x Cortex-A53 SMP) | Mikrojądro EL0",
     ));
-    c.draw_text(34, 110, w.as_str(), TEXT);
+    c.draw_text(34, 100, w.as_str(), TEXT);
 
     let mut ram = [0u8; 64];
     let mut rw = BufWriter::new(&mut ram);
@@ -598,7 +746,7 @@ fn render_sysinfo(c: &mut Canvas, app: &AppState, lang: Lang) {
     rw.str(" MiB free / ");
     rw.u32((app.caps.ram_total_bytes / (1024 * 1024)) as u32);
     rw.str(" MiB total");
-    c.draw_text(34, 138, rw.as_str(), OK_GREEN);
+    c.draw_text(34, 124, rw.as_str(), OK_GREEN);
 
     let mut th = [0u8; 64];
     let mut tw = BufWriter::new(&mut th);
@@ -607,11 +755,11 @@ fn render_sysinfo(c: &mut Canvas, app: &AppState, lang: Lang) {
     tw.str(" C | Uptime: ");
     tw.u32((app.caps.uptime_ms / 1000) as u32);
     tw.str(" s");
-    c.draw_text(34, 166, tw.as_str(), CYAN);
+    c.draw_text(34, 148, tw.as_str(), CYAN);
 
     c.draw_text(
         34,
-        194,
+        172,
         if wireless_enabled(&app.caps) {
             tr(
                 lang,
@@ -628,6 +776,17 @@ fn render_sysinfo(c: &mut Canvas, app: &AppState, lang: Lang) {
         MUTED,
     );
 
+    let mut pkg = [0u8; 80];
+    let mut pw = BufWriter::new(&mut pkg);
+    pw.str(tr(lang, "Packages & Ext: ", "Pakiety i rozszerzenia: "));
+    pw.u32(app.bundle_count);
+    pw.str(" .hsapp  |  ");
+    pw.u32(app.dkex_count);
+    pw.str(" .dkex  |  ");
+    pw.u32(app.dylib_count);
+    pw.str(" .dylib");
+    c.draw_text(34, 198, pw.as_str(), ACCENT_AMBER);
+
     c.draw_text(
         34,
         232,
@@ -641,7 +800,7 @@ fn render_sysinfo(c: &mut Canvas, app: &AppState, lang: Lang) {
     // SAFETY: `VfsPartitionStat` is POD zero-initializable.
     let mut stats: [VfsPartitionStat; 4] = [unsafe { core::mem::zeroed() }; 4];
     let n = libdelta::vfs_statfs(app.vfs, &mut stats).unwrap_or(0);
-    let mut y = 260;
+    let mut y = 258;
     for st in &stats[..n] {
         let mut sb = [0u8; 72];
         let mut sw = BufWriter::new(&mut sb);
@@ -656,16 +815,16 @@ fn render_sysinfo(c: &mut Canvas, app: &AppState, lang: Lang) {
         sw.u32((st.total_bytes / 1024) as u32);
         sw.str(" KiB)");
         c.draw_text(46, y, sw.as_str(), TEXT);
-        y += 26;
+        y += 24;
     }
 
     c.draw_text(
         34,
-        356,
+        362,
         "Mach/OSX: /system/Library/Extensions (*.dkex) + /system/lib/*.dylib",
         CYAN,
     );
-    c.draw_text(34, 396, "[Esc / Enter] Launcher", MUTED);
+    c.draw_text(34, 396, "[Esc / Enter] Desktop", MUTED);
 }
 
 fn render_notes(c: &mut Canvas, app: &AppState, lang: Lang) {
@@ -1093,5 +1252,101 @@ fn query_soc_temp_mc(fb_port: usize) -> Option<u32> {
         Some(pkt.soc_temp_mc as u32)
     } else {
         None
+    }
+}
+
+fn count_entries(vfs: usize, dir: &str, suffix: &str) -> u32 {
+    let mut buf = [0u8; 1024];
+    let Ok(n) = libdelta::vfs_readdir(vfs, dir, &mut buf) else {
+        return 0;
+    };
+    let Ok(listing) = core::str::from_utf8(&buf[..n]) else {
+        return 0;
+    };
+    listing.lines().filter(|l| l.contains(suffix)).count() as u32
+}
+
+fn register_mode_menus(desktop: &DesktopClient, mode: AppMode, lang: Lang) {
+    let power_lbl = tr(lang, "Power", "Zasilanie");
+    let power_items = [
+        (90, tr(lang, "Return to Desktop", "Wroc na Pulpit")),
+        (91, tr(lang, "Reboot / Reset", "Uruchom ponownie")),
+        (92, tr(lang, "Shut Down", "Wylacz")),
+    ];
+
+    match mode {
+        AppMode::SysInfo => {
+            let sys_items = [(1, tr(lang, "Refresh Telemetry", "Odswiez dane"))];
+            desktop.set_contextual_menus(&[
+                (tr(lang, "Telemetry", "Telemetria"), &sys_items),
+                (power_lbl, &power_items),
+            ]);
+        }
+        AppMode::Notes => {
+            let file_items = [
+                (1, tr(lang, "Save Note (Ctrl+S)", "Zapisz (Ctrl+S)")),
+                (2, tr(lang, "New Scratch Note", "Nowa notatka")),
+                (90, tr(lang, "Close to Desktop", "Zamknij na Pulpit")),
+            ];
+            let edit_items = [(3, tr(lang, "Find / Filter (Ctrl+F)", "Szukaj (Ctrl+F)"))];
+            desktop.set_contextual_menus(&[
+                (tr(lang, "File", "Plik"), &file_items),
+                (tr(lang, "Edit", "Edycja"), &edit_items),
+                (power_lbl, &power_items),
+            ]);
+        }
+        AppMode::Files => {
+            let file_items = [
+                (1, tr(lang, "Open / Preview", "Otworz / Podglad")),
+                (2, tr(lang, "Parent Directory", "Katalog wyzej")),
+                (3, tr(lang, "Expand /user DeltaFS", "Rozszerz /user")),
+            ];
+            desktop.set_contextual_menus(&[
+                (tr(lang, "File", "Plik"), &file_items),
+                (power_lbl, &power_items),
+            ]);
+        }
+        AppMode::Media => {
+            let media_items = [
+                (1, tr(lang, "Play Selected Track", "Odtworz utwor")),
+                (2, tr(lang, "Next Track", "Nastepny utwor")),
+            ];
+            desktop.set_contextual_menus(&[
+                (tr(lang, "Playback", "Odtwarzanie"), &media_items),
+                (power_lbl, &power_items),
+            ]);
+        }
+        AppMode::Calc => {
+            let mode_items = [
+                (1, tr(lang, "Toggle Dec / Frac", "Ulamek / Dziesietny")),
+                (2, tr(lang, "Sample Formula", "Przykladowy wzor")),
+                (3, tr(lang, "Clear", "Wyczysc")),
+            ];
+            desktop.set_contextual_menus(&[
+                (tr(lang, "Mode", "Tryb"), &mode_items),
+                (power_lbl, &power_items),
+            ]);
+        }
+        AppMode::GamesMenu => {
+            let game_items = [
+                (1, tr(lang, "Play Selected Game", "Uruchom gre")),
+                (2, tr(lang, "Next Game", "Nastepna gra")),
+            ];
+            desktop.set_contextual_menus(&[
+                (tr(lang, "Arcade", "Gry"), &game_items),
+                (power_lbl, &power_items),
+            ]);
+        }
+        AppMode::Settings => {
+            let set_items = [
+                (1, tr(lang, "Switch EN / PL", "Zmien EN / PL")),
+                (2, tr(lang, "Cycle Resolution", "Zmien rozdzielczosc")),
+                (3, tr(lang, "Re-run 1st Setup", "Przywroc 1st Setup")),
+            ];
+            desktop.set_contextual_menus(&[
+                (tr(lang, "Settings", "Ustawienia"), &set_items),
+                (power_lbl, &power_items),
+            ]);
+        }
     }
 }

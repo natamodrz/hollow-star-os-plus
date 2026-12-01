@@ -83,3 +83,27 @@ pub fn timer_handle() -> impl Timer {
         board_raspi02w::Raspi02wBoard::timer_handle()
     }
 }
+
+/// Triggers an immediate board hardware reset (`PowerControl` reboot).
+pub fn reboot() -> ! {
+    #[cfg(feature = "board-raspi3b")]
+    {
+        board_raspi3b::Raspi3bBoard::reboot()
+    }
+    #[cfg(all(feature = "board-raspi02w", not(feature = "board-raspi3b")))]
+    {
+        board_raspi02w::Raspi02wBoard::reboot()
+    }
+}
+
+/// Halts/powers down the active board cleanly (`PowerControl` shutdown).
+pub fn shutdown() -> ! {
+    #[cfg(feature = "board-raspi3b")]
+    {
+        board_raspi3b::Raspi3bBoard::shutdown()
+    }
+    #[cfg(all(feature = "board-raspi02w", not(feature = "board-raspi3b")))]
+    {
+        board_raspi02w::Raspi02wBoard::shutdown()
+    }
+}

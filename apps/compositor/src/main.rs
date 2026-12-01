@@ -7,23 +7,85 @@
 //! Responsibilities (`svc.desktop`):
 //! - Displays the animated **Boot Logo** on startup before entering `Setup.hsapp` or Desktop (`Launcher.hsapp`).
 //! - Manages dynamic screen resolutions (`MSG_DESKTOP_SET_MODE` -> `svc.fb` `MSG_FB_SET_MODE`).
-//! - Runs strictly **1 active foreground `.hsapp` at a time**, presenting it **100% fullscreen**
-//!   without overlaying any Topbar or Dock when an application is active (while `Launcher.hsapp`
-//!   renders the Desktop, Topbar, bottom-left Dock, and centered mini-Launcher window).
-//! - Handles unified USB HID keyboard (`svc.kbd`) and global `[F1]` frosted Quick Help overlay.
+//! - Renders the **persistent Topbar** (`[★ Logo + App Contextual Menus]` on the **left**;
+//!   `[Time/Date, Battery, Wi-Fi/Ethernet <..>, Bluetooth]` on the **right**) across both Desktop and open apps.
+//! - Routes contextual menu items (`MSG_DESKTOP_SET_MENU` -> `KeyCode::MenuAction`), handles `[F1]` Quick Help,
+//!   `[F2]` Global Topbar Menu, About modal, and clean **Reboot / Shut Down** (`PowerControl`).
 
 use libdelta_ui::delta_abi::{
     AudioPacket, DesktopPacket, FbPacket, IpcMessage, KbdPacket, KeyCode, MSG_AUDIO_PLAY_TONE,
     MSG_DESKTOP_ACK, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MODE,
-    MSG_FB_PRESENT, MSG_FB_SET_MODE, MSG_KBD_ACK, MSG_KBD_READ, SVC_AUDIO, SVC_DESKTOP, SVC_FB,
-    SVC_KBD, SVC_UART, SVC_VFS, errno, pack_msg, unpack_msg,
+    MSG_DESKTOP_OPEN_MENU, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
+    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_FB_PRESENT,
+    MSG_FB_SET_MODE, MSG_KBD_ACK, MSG_KBD_READ, POWER_CMD_REBOOT, SVC_AUDIO, SVC_DESKTOP, SVC_FB,
+    SVC_KBD, SVC_UART, SVC_VFS, SysCaps, errno, pack_msg, unpack_msg,
 };
 use libdelta_ui::gfx::{
-    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, BG, BORDER, CYAN, Canvas, FB_H, FB_W, OK_GREEN, PANEL,
-    PANEL_ALT, TEXT,
+    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, BAR_H, BG, BORDER, CYAN, Canvas, FB_H, FB_W, MUTED,
+    OK_GREEN, PANEL, PANEL_ALT, TEXT, WARN_RED,
 };
-use libdelta_ui::{ArcSharpStyle, OsConfig, Rect, ease_out_cubic, sleep_ms, tr};
+use libdelta_ui::{
+    ArcSharpStyle, BufWriter, OsConfig, Rect, draw_battery_icon, draw_bluetooth_icon,
+    draw_network_icon, draw_power_icon, ease_out_cubic, measure_ubuntu, sleep_ms, tr,
+};
+
+const MAX_APP_MENUS: usize = 3;
+const MAX_MENU_ITEMS: usize = 6;
+const MAX_MENU_LABEL: usize = 32;
+
+const SYS_ACT_PRIMARY: u8 = 240;
+const SYS_ACT_ABOUT: u8 = 241;
+const SYS_ACT_SETUP: u8 = 242;
+const SYS_ACT_REBOOT: u8 = 243;
+const SYS_ACT_SHUTDOWN: u8 = 244;
+
+const DESKTOP_START_ACTION: u8 = 200;
+
+#[derive(Clone, Copy)]
+struct AppMenuItem {
+    action_id: u8,
+    label: [u8; MAX_MENU_LABEL],
+    len: usize,
+}
+
+impl AppMenuItem {
+    const fn empty() -> Self {
+        Self {
+            action_id: 0,
+            label: [0; MAX_MENU_LABEL],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.label[..self.len]).unwrap_or("")
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AppMenuTab {
+    active: bool,
+    title: [u8; 20],
+    title_len: usize,
+    items: [AppMenuItem; MAX_MENU_ITEMS],
+    item_count: usize,
+}
+
+impl AppMenuTab {
+    const fn empty() -> Self {
+        Self {
+            active: false,
+            title: [0; 20],
+            title_len: 0,
+            items: [const { AppMenuItem::empty() }; MAX_MENU_ITEMS],
+            item_count: 0,
+        }
+    }
+
+    fn title_str(&self) -> &str {
+        core::str::from_utf8(&self.title[..self.title_len]).unwrap_or("")
+    }
+}
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -35,6 +97,7 @@ fn delta_main() -> usize {
 
     let mut cfg = OsConfig::defaults();
     cfg.load_from_vfs(vfs);
+    let caps = libdelta::sys_caps().unwrap_or_else(|_| SysCaps::empty());
 
     let (init_w, init_h) = if (cfg.res_w as usize, cfg.res_h as usize) != (FB_W, FB_H) {
         if set_fb_mode(fb_port, u32::from(cfg.res_w), u32::from(cfg.res_h)) == 0 {
@@ -69,14 +132,14 @@ fn delta_main() -> usize {
     fb_canvas.clear(BG);
 
     let blur_shm = libdelta::shm_create(fb_bytes).ok();
-    let mut comp = CompositorState::new(fb_port, fb_shm_id, init_w, init_h, cfg, blur_shm);
+    let mut comp = CompositorState::new(fb_port, fb_shm_id, init_w, init_h, cfg, caps, blur_shm);
 
     play_boot_chime(audio, comp.cfg.volume, comp.cfg.audio_route);
     comp.animate_boot_logo(&mut fb_canvas);
 
     libdelta::print_via(
         uart,
-        "[el0/compositor] Desktop compositor ready (svc.desktop, USB HID kbd, Calibri UI).\n",
+        "[el0/compositor] Desktop compositor ready (svc.desktop, USB HID kbd, Ubuntu UI).\n",
     );
 
     let mut current_exec = [0u8; 64];
@@ -91,6 +154,12 @@ fn delta_main() -> usize {
     loop {
         let path_str = core::str::from_utf8(&current_exec[..current_len])
             .unwrap_or("/system/apps/Launcher.hsapp/exec");
+        comp.is_desktop = path_str.contains("Launcher.hsapp");
+        comp.clear_menus();
+        comp.menu_open = false;
+        comp.about_open = false;
+        comp.pending_app_key = None;
+
         let Ok(child_pid) = libdelta::spawn_from_vfs("hsapp", path_str) else {
             libdelta::print_via(uart, "[el0/compositor] Failed to spawn: ");
             libdelta::print_via(uart, path_str);
@@ -106,6 +175,17 @@ fn delta_main() -> usize {
         let mut msg = IpcMessage::new(0);
 
         while !session_done {
+            let now_ms = libdelta::uptime_ms();
+            if now_ms.saturating_sub(comp.last_clock_ms) >= 60_000 {
+                comp.last_clock_ms = now_ms;
+                comp.cfg.clock_mm = (comp.cfg.clock_mm + 1) % 60;
+                if comp.cfg.clock_mm == 0 {
+                    comp.cfg.clock_hh = (comp.cfg.clock_hh + 1) % 24;
+                }
+                comp.cfg.save_to_vfs(vfs);
+                comp.composite_and_present(&mut fb_canvas, child_shm);
+            }
+
             if libdelta::port_recv(desktop_port, &mut msg).is_err() {
                 libdelta::yield_now();
                 continue;
@@ -148,10 +228,30 @@ fn delta_main() -> usize {
                     reply_pkt_fn(msg.reply_port, &DesktopPacket::empty());
                 }
                 MSG_DESKTOP_POLL_KEY => {
-                    let mut pkt = DesktopPacket::empty();
-                    if let Some((kind, ch)) = comp.poll_unified_key(&mut fb_canvas, child_shm) {
+                    if let Some((kind, ch)) = comp.pending_app_key.take() {
+                        let mut pkt = DesktopPacket::empty();
                         pkt.key_kind = kind as u8;
                         pkt.key_ch = ch;
+                        reply_pkt_fn(msg.reply_port, &pkt);
+                        continue;
+                    }
+
+                    let mut pkt = DesktopPacket::empty();
+                    match comp.poll_unified_key(&mut fb_canvas, child_shm) {
+                        PollOutcome::Key(kind, ch) => {
+                            pkt.key_kind = kind as u8;
+                            pkt.key_ch = ch;
+                        }
+                        PollOutcome::SwitchApp(target, arg) => {
+                            next_len = copy_path(&mut next_exec, target);
+                            next_arg = arg;
+                            session_done = true;
+                        }
+                        PollOutcome::Power(is_reboot) => {
+                            reply_pkt_fn(msg.reply_port, &pkt);
+                            comp.execute_power(&mut fb_canvas, uart, audio, is_reboot);
+                        }
+                        PollOutcome::None => {}
                     }
                     reply_pkt_fn(msg.reply_port, &pkt);
                 }
@@ -172,6 +272,27 @@ fn delta_main() -> usize {
                     rep.width = comp.fb_w as u32;
                     rep.height = comp.fb_h as u32;
                     reply_pkt_fn(msg.reply_port, &rep);
+                }
+                MSG_DESKTOP_SET_MENU => {
+                    if let Some(req) = unpack_msg::<DesktopPacket>(&msg) {
+                        comp.apply_menu_packet(&req);
+                    }
+                    reply_pkt_fn(msg.reply_port, &DesktopPacket::empty());
+                }
+                MSG_DESKTOP_OPEN_MENU => {
+                    comp.menu_open = !comp.menu_open;
+                    comp.menu_sel = 0;
+                    comp.menu_item_sel = 0;
+                    comp.about_open = false;
+                    comp.help_open = false;
+                    comp.composite_and_present(&mut fb_canvas, child_shm);
+                    reply_pkt_fn(msg.reply_port, &DesktopPacket::empty());
+                }
+                MSG_DESKTOP_POWER => {
+                    let is_reboot = unpack_msg::<DesktopPacket>(&msg)
+                        .is_some_and(|req| req.arg == POWER_CMD_REBOOT as u64);
+                    reply_pkt_fn(msg.reply_port, &DesktopPacket::empty());
+                    comp.execute_power(&mut fb_canvas, uart, audio, is_reboot);
                 }
                 MSG_DESKTOP_LAUNCH => {
                     if let Some(req) = unpack_msg::<DesktopPacket>(&msg) {
@@ -215,6 +336,13 @@ fn delta_main() -> usize {
     0
 }
 
+enum PollOutcome {
+    None,
+    Key(KeyCode, u8),
+    SwitchApp(&'static str, u64),
+    Power(bool),
+}
+
 struct CompositorState {
     fb_port: usize,
     fb_shm_id: u64,
@@ -223,7 +351,16 @@ struct CompositorState {
     kbd_port: Option<usize>,
     blur_shm: Option<(u64, usize)>,
     cfg: OsConfig,
+    caps: SysCaps,
     help_open: bool,
+    about_open: bool,
+    menu_open: bool,
+    menu_sel: usize,
+    menu_item_sel: usize,
+    is_desktop: bool,
+    app_menus: [AppMenuTab; MAX_APP_MENUS],
+    pending_app_key: Option<(KeyCode, u8)>,
+    last_clock_ms: u64,
     boot_banner_sent: bool,
 }
 
@@ -234,6 +371,7 @@ impl CompositorState {
         fb_w: usize,
         fb_h: usize,
         cfg: OsConfig,
+        caps: SysCaps,
         blur_shm: Option<(u64, usize)>,
     ) -> Self {
         Self {
@@ -244,8 +382,105 @@ impl CompositorState {
             kbd_port: libdelta::service_lookup(SVC_KBD).ok(),
             blur_shm,
             cfg,
+            caps,
             help_open: false,
+            about_open: false,
+            menu_open: false,
+            menu_sel: 0,
+            menu_item_sel: 0,
+            is_desktop: false,
+            app_menus: [const { AppMenuTab::empty() }; MAX_APP_MENUS],
+            pending_app_key: None,
+            last_clock_ms: libdelta::uptime_ms(),
             boot_banner_sent: false,
+        }
+    }
+
+    fn clear_menus(&mut self) {
+        self.app_menus = [const { AppMenuTab::empty() }; MAX_APP_MENUS];
+    }
+
+    fn active_menu_tabs(&self) -> usize {
+        self.app_menus.iter().filter(|m| m.active).count()
+    }
+
+    fn apply_menu_packet(&mut self, pkt: &DesktopPacket) {
+        if pkt.reserved == 0 {
+            self.clear_menus();
+            return;
+        }
+        let slot = usize::from(pkt.reserved - 1);
+        if slot >= MAX_APP_MENUS {
+            return;
+        }
+        let txt = pkt.text_str().as_bytes();
+        let tab = &mut self.app_menus[slot];
+        if pkt.key_kind == 1 {
+            let n = txt.len().min(tab.title.len());
+            tab.title = [0; 20];
+            tab.title[..n].copy_from_slice(&txt[..n]);
+            tab.title_len = n;
+            tab.active = n > 0;
+            tab.item_count = 0;
+        } else if tab.item_count < MAX_MENU_ITEMS && !txt.is_empty() {
+            let idx = tab.item_count;
+            let n = txt.len().min(MAX_MENU_LABEL);
+            tab.items[idx].action_id = pkt.arg as u8;
+            tab.items[idx].label = [0; MAX_MENU_LABEL];
+            tab.items[idx].label[..n].copy_from_slice(&txt[..n]);
+            tab.items[idx].len = n;
+            tab.item_count += 1;
+        }
+    }
+
+    fn sys_menu_count(&self) -> usize {
+        if self.is_desktop { 5 } else { 4 }
+    }
+
+    fn sys_menu_entry(&self, idx: usize) -> (&'static str, u8) {
+        let lang = self.cfg.lang;
+        if self.is_desktop {
+            match idx {
+                0 => (tr(lang, "Open Start", "Otworz Start"), SYS_ACT_PRIMARY),
+                1 => (
+                    tr(lang, "About Hollow Star+", "O systemie Hollow Star+"),
+                    SYS_ACT_ABOUT,
+                ),
+                2 => (
+                    tr(lang, "1st Setup Wizard", "Kreator 1st Setup"),
+                    SYS_ACT_SETUP,
+                ),
+                3 => (
+                    tr(lang, "Reboot / Reset", "Uruchom ponownie"),
+                    SYS_ACT_REBOOT,
+                ),
+                _ => (tr(lang, "Shut Down", "Wylacz"), SYS_ACT_SHUTDOWN),
+            }
+        } else {
+            match idx {
+                0 => (
+                    tr(lang, "Return to Desktop", "Wroc na Pulpit"),
+                    SYS_ACT_PRIMARY,
+                ),
+                1 => (
+                    tr(lang, "About Hollow Star+", "O systemie Hollow Star+"),
+                    SYS_ACT_ABOUT,
+                ),
+                2 => (
+                    tr(lang, "Reboot / Reset", "Uruchom ponownie"),
+                    SYS_ACT_REBOOT,
+                ),
+                _ => (tr(lang, "Shut Down", "Wylacz"), SYS_ACT_SHUTDOWN),
+            }
+        }
+    }
+
+    fn dropdown_len(&self, tab_idx: usize) -> usize {
+        if tab_idx == 0 {
+            self.sys_menu_count()
+        } else {
+            let slot = tab_idx - 1;
+            self.app_menus.get(slot).map(|t| t.item_count).unwrap_or(0)
         }
     }
 
@@ -330,7 +565,6 @@ impl CompositorState {
             let p = ease_out_cubic((step * 65_536) / 4);
             let prog = ((p >> 8) as i32).clamp(0, 255);
             c.clear(BG);
-            // Subtle warm horizon aura behind the Hollow Star emblem
             c.fill_rect_alpha(cx - 84, cy - 52, 168, 104, 0x001E_2942, 90);
             let r = 24 + (14 * prog) / 255;
             c.draw_arc_star(cx, cy, r, ACCENT_YELLOW, ACCENT_AMBER);
@@ -355,7 +589,101 @@ impl CompositorState {
         }
     }
 
+    fn execute_power(&self, c: &mut Canvas, uart: usize, audio: usize, is_reboot: bool) -> ! {
+        let lang = self.cfg.lang;
+        let cx = (self.fb_w / 2) as i32;
+        let cy = (self.fb_h / 2) as i32 - 16;
+
+        c.set_origin(0, 0);
+        c.clear(0x000A_0E19);
+        let box_w = 340.min(self.fb_w as i32 - 32);
+        let box_h = 156;
+        let rect = Rect::new(cx - box_w / 2, cy - box_h / 2 + 12, box_w, box_h);
+        if let Some(scratch) = self.blur_scratch() {
+            c.draw_frosted_box(
+                rect,
+                ArcSharpStyle::modal(),
+                4,
+                PANEL,
+                210,
+                ACCENT_YELLOW,
+                ACCENT_AMBER,
+                scratch,
+            );
+        } else {
+            c.draw_box(rect.x, rect.y, rect.w, rect.h, PANEL, ACCENT_YELLOW);
+        }
+        c.draw_arc_star(cx, rect.y + 42, 16, ACCENT_YELLOW, ACCENT_AMBER);
+        draw_power_icon(
+            c,
+            cx - 6,
+            rect.y + 68,
+            if is_reboot { ACCENT_AMBER } else { WARN_RED },
+        );
+        let title = if is_reboot {
+            tr(
+                lang,
+                "Rebooting Hollow Star OS+...",
+                "Restartowanie systemu...",
+            )
+        } else {
+            tr(
+                lang,
+                "Shutting down Hollow Star OS+...",
+                "Wylaczanie systemu Hollow Star OS+...",
+            )
+        };
+        c.draw_text_centered(cx, rect.y + 94, title, TEXT, 1);
+        let sub = if is_reboot {
+            tr(
+                lang,
+                "DeltaFS synced. Resetting SoC.",
+                "DeltaFS zapisany. Reset SoC.",
+            )
+        } else {
+            tr(
+                lang,
+                "DeltaFS synced. Safe to power off.",
+                "DeltaFS zapisany. Mozna odlaczyc zasilanie.",
+            )
+        };
+        c.draw_text_centered(cx, rect.y + 118, sub, MUTED, 1);
+        self.flush_fb(self.cfg.brightness);
+
+        // Gentle descending chime
+        for (freq, ms) in [(587u16, 65u16), (440, 80)] {
+            let pkt = AudioPacket {
+                shm_id: 0,
+                frames_mixed: 0,
+                sample_count: 0,
+                freq_hz: freq,
+                duration_ms: ms,
+                volume: self.cfg.volume.max(15),
+                route: self.cfg.audio_route,
+                playing: 0,
+                jack_plugged: 0,
+                rt_priority: 110,
+                _pad: [0; 3],
+                status: 0,
+            };
+            let req = pack_msg(MSG_AUDIO_PLAY_TONE, &pkt);
+            let mut reply = IpcMessage::new(0);
+            let _ = libdelta::port_call(audio, &req, &mut reply);
+        }
+
+        if is_reboot {
+            libdelta::print_via(uart, "[boot] Reboot requested by user.\n");
+            sleep_ms(120);
+            libdelta::reboot();
+        } else {
+            libdelta::print_via(uart, "[boot] System halted safely. You may power off.\n");
+            sleep_ms(120);
+            libdelta::shutdown();
+        }
+    }
+
     fn composite_and_present(&self, fb_canvas: &mut Canvas, child_shm: Option<(u64, usize)>) {
+        fb_canvas.set_origin(0, 0);
         if let Some((_, app_va)) = child_shm {
             let copy_pixels = self.fb_w * self.fb_h;
             // SAFETY: `app_va` was mapped and verified to hold at least `fb_w * fb_h * 4` bytes.
@@ -363,11 +691,227 @@ impl CompositorState {
             fb_canvas.pixels_mut()[..copy_pixels].copy_from_slice(src);
         }
 
+        self.draw_persistent_topbar(fb_canvas);
+        if self.menu_open {
+            self.draw_topbar_dropdown(fb_canvas);
+        } else if self.about_open {
+            self.draw_about_modal(fb_canvas);
+        }
         if self.help_open {
             self.draw_help_overlay(fb_canvas);
         }
 
         self.flush_fb(self.cfg.brightness);
+    }
+
+    /// Persistent Topbar visible across Desktop and active applications:
+    /// LEFT: `[★]` System Menu + active app contextual menus (`File`, `Edit`, `View`, ...) + `[F2]` hint;
+    /// RIGHT: Time & Date, Battery, Wi-Fi/Ethernet `<..>`, Bluetooth.
+    fn draw_persistent_topbar(&self, c: &mut Canvas) {
+        let w = c.width;
+        let bar_h = BAR_H as i32;
+
+        if let Some(scratch) = self.blur_scratch() {
+            c.blur_tinted(Rect::new(0, 0, w as i32, bar_h), 3, PANEL, 200, scratch);
+        } else {
+            c.fill_rect(0, 0, w as i32, bar_h, PANEL);
+        }
+        c.fill_gradient_h(0, bar_h - 1, w as i32, 1, ACCENT_YELLOW, BORDER);
+
+        // LEFT side: [★] + active contextual menu tabs
+        let mut lx = 10i32;
+        let total_tabs = 1 + self.active_menu_tabs();
+        for tab_idx in 0..total_tabs {
+            let (item_w, title) = if tab_idx == 0 {
+                (26, "*")
+            } else {
+                let t = self.app_menus[tab_idx - 1].title_str();
+                (measure_ubuntu(t, 1) + 14, t)
+            };
+            let selected = self.menu_open && self.menu_sel == tab_idx;
+            if selected {
+                c.draw_arc_box(
+                    lx,
+                    4,
+                    item_w,
+                    bar_h - 8,
+                    ArcSharpStyle::cyberdeck_card(),
+                    PANEL_ALT,
+                    ACCENT_YELLOW,
+                    ACCENT_AMBER,
+                );
+            }
+            if tab_idx == 0 {
+                c.draw_arc_star(lx + item_w / 2, bar_h / 2, 7, ACCENT_YELLOW, ACCENT_AMBER);
+            } else {
+                c.draw_text(lx + 7, 7, title, if selected { ACCENT_AMBER } else { TEXT });
+            }
+            lx += item_w + 4;
+        }
+        if !self.menu_open && lx + 34 < (w as i32) / 2 {
+            c.draw_text(lx + 4, 7, "[F2]", MUTED);
+        }
+
+        // RIGHT side: Bluetooth, Wi-Fi/Ethernet (<..>), Battery, Time & Date
+        let mut rx = w as i32 - 10;
+
+        rx -= 12;
+        draw_bluetooth_icon(c, rx, 8, self.caps.has_bluetooth != 0);
+        rx -= 10;
+
+        rx -= 30;
+        draw_network_icon(c, rx, 7, self.caps.has_wifi != 0);
+        rx -= 10;
+
+        rx -= 52;
+        draw_battery_icon(c, rx, 8, 94);
+        c.draw_text(rx + 23, 7, "94%", OK_GREEN);
+        rx -= 12;
+
+        let mut td = [0u8; 24];
+        let mut tdw = BufWriter::new(&mut td);
+        tdw.u32_pad2(u32::from(self.cfg.clock_hh));
+        tdw.str(":");
+        tdw.u32_pad2(u32::from(self.cfg.clock_mm));
+        tdw.str("  ");
+        tdw.u32_pad2(u32::from(self.cfg.date_day));
+        tdw.str(".");
+        tdw.u32_pad2(u32::from(self.cfg.date_month));
+        c.draw_text_right(rx, 7, tdw.as_str(), TEXT);
+    }
+
+    fn menu_tab_left_x(&self, target_idx: usize) -> i32 {
+        let mut lx = 10i32;
+        let total = 1 + self.active_menu_tabs();
+        for idx in 0..total {
+            if idx == target_idx {
+                return lx;
+            }
+            let item_w = if idx == 0 {
+                26
+            } else {
+                measure_ubuntu(self.app_menus[idx - 1].title_str(), 1) + 14
+            };
+            lx += item_w + 4;
+        }
+        10
+    }
+
+    fn draw_topbar_dropdown(&self, c: &mut Canvas) {
+        let count = self.dropdown_len(self.menu_sel).max(1);
+        let drop_w = 216;
+        let row_h = 28;
+        let drop_h = (count as i32) * row_h + 12;
+        let drop_x = self
+            .menu_tab_left_x(self.menu_sel)
+            .min(c.width as i32 - drop_w - 8)
+            .max(8);
+        let drop_y = BAR_H as i32 + 4;
+        let rect = Rect::new(drop_x, drop_y, drop_w, drop_h);
+
+        if let Some(scratch) = self.blur_scratch() {
+            c.draw_frosted_box(
+                rect,
+                ArcSharpStyle::modal(),
+                4,
+                PANEL,
+                205,
+                ACCENT_YELLOW,
+                ACCENT_AMBER,
+                scratch,
+            );
+        } else {
+            c.draw_box(drop_x, drop_y, drop_w, drop_h, PANEL, ACCENT_YELLOW);
+        }
+
+        if self.menu_sel == 0 {
+            let n = self.sys_menu_count();
+            for i in 0..n {
+                let (label, act_id) = self.sys_menu_entry(i);
+                let ry = drop_y + 6 + (i as i32) * row_h;
+                let sel = i == self.menu_item_sel;
+                if sel {
+                    c.fill_rect(drop_x + 6, ry, drop_w - 12, row_h - 2, PANEL_ALT);
+                    c.fill_rect(drop_x + 6, ry + 4, 3, row_h - 10, ACCENT_YELLOW);
+                }
+                let text_col = if act_id == SYS_ACT_SHUTDOWN {
+                    WARN_RED
+                } else if sel {
+                    ACCENT_AMBER
+                } else {
+                    TEXT
+                };
+                c.draw_text(drop_x + 16, ry + 5, label, text_col);
+            }
+        } else {
+            let slot = self.menu_sel - 1;
+            let tab = &self.app_menus[slot];
+            if tab.item_count == 0 {
+                c.draw_text(
+                    drop_x + 16,
+                    drop_y + 11,
+                    tr(self.cfg.lang, "(No items)", "(Brak pozycji)"),
+                    MUTED,
+                );
+                return;
+            }
+            for (i, item) in tab.items.iter().enumerate().take(tab.item_count) {
+                let ry = drop_y + 6 + (i as i32) * row_h;
+                let sel = i == self.menu_item_sel;
+                if sel {
+                    c.fill_rect(drop_x + 6, ry, drop_w - 12, row_h - 2, PANEL_ALT);
+                    c.fill_rect(drop_x + 6, ry + 4, 3, row_h - 10, ACCENT_YELLOW);
+                }
+                c.draw_text(
+                    drop_x + 16,
+                    ry + 5,
+                    item.as_str(),
+                    if sel { ACCENT_AMBER } else { TEXT },
+                );
+            }
+        }
+    }
+
+    fn draw_about_modal(&self, c: &mut Canvas) {
+        let w = 360.min(c.width as i32 - 40);
+        let h = 160;
+        let x = (c.width as i32 - w) / 2;
+        let y = (c.height as i32 - h) / 2;
+        let rect = Rect::new(x, y, w, h);
+        if let Some(scratch) = self.blur_scratch() {
+            c.draw_frosted_box(
+                rect,
+                ArcSharpStyle::modal(),
+                4,
+                PANEL,
+                205,
+                ACCENT_YELLOW,
+                ACCENT_AMBER,
+                scratch,
+            );
+        } else {
+            c.draw_box(x, y, w, h, PANEL, ACCENT_YELLOW);
+        }
+        c.draw_arc_star(x + w / 2, y + 34, 14, ACCENT_YELLOW, ACCENT_AMBER);
+        c.draw_text_centered(x + w / 2, y + 60, "Hollow Star OS+ v0.6.0-rc.2", TEXT, 1);
+        c.draw_text_centered(
+            x + w / 2,
+            y + 84,
+            self.caps.board_name_str(),
+            ACCENT_AMBER,
+            1,
+        );
+        c.draw_text_centered(
+            x + w / 2,
+            y + 114,
+            tr(
+                self.cfg.lang,
+                "[Esc / Enter] Close",
+                "[Esc / Enter] Zamknij",
+            ),
+            MUTED,
+            1,
+        );
     }
 
     fn help_rect(&self) -> Rect {
@@ -411,7 +955,7 @@ impl CompositorState {
                 ArcSharpStyle::modal(),
                 4,
                 PANEL,
-                185,
+                195,
                 ACCENT_YELLOW,
                 ACCENT_AMBER,
                 scratch,
@@ -451,23 +995,23 @@ impl CompositorState {
             ),
             tr(
                 lang,
-                "Enter         : Open 3x3 Launcher / Start App",
-                "Enter         : Otworz Launcher 3x3 / Uruchom",
+                "Enter         : Open Start Menu / Launch App",
+                "Enter         : Otworz Start / Uruchom",
             ),
             tr(
                 lang,
-                "P (Launcher)  : Pin or Unpin App to Dock",
-                "P (Launcher)  : Przypnij / Odepnij w Docku",
+                "P (Start Win) : Pin or Unpin App to Dock",
+                "P (Okno Start): Przypnij / Odepnij w Docku",
+            ),
+            tr(
+                lang,
+                "F2 (Anywhere) : Topbar System & Context Menus",
+                "F2 (Wszedzie) : Menu Gornego Paska i Aplikacji",
             ),
             tr(
                 lang,
                 "Esc           : Close Window / Return to Desktop",
                 "Esc           : Zamknij okno / Wroc na Pulpit",
-            ),
-            tr(
-                lang,
-                "M (Desktop)   : Open Topbar Menu (File/Edit)",
-                "M (Pulpit)    : Menu Topbar (Plik/Edycja)",
             ),
             tr(
                 lang,
@@ -497,24 +1041,127 @@ impl CompositorState {
         &mut self,
         fb_canvas: &mut Canvas,
         child_shm: Option<(u64, usize)>,
-    ) -> Option<(KeyCode, u8)> {
-        let key = self.poll_raw_key()?;
+    ) -> PollOutcome {
+        let Some(key) = self.poll_raw_key() else {
+            return PollOutcome::None;
+        };
+
         if key.0 == KeyCode::F1 {
             self.help_open = !self.help_open;
+            self.menu_open = false;
+            self.about_open = false;
             if self.help_open {
                 self.animate_help_reveal(fb_canvas);
             }
             self.composite_and_present(fb_canvas, child_shm);
-            return None;
+            return PollOutcome::None;
         }
+
         if self.help_open {
             if matches!(key.0, KeyCode::Esc | KeyCode::Enter) {
                 self.help_open = false;
                 self.composite_and_present(fb_canvas, child_shm);
             }
-            return None;
+            return PollOutcome::None;
         }
-        Some(key)
+
+        if self.about_open {
+            if matches!(key.0, KeyCode::Esc | KeyCode::Enter | KeyCode::F2) {
+                self.about_open = false;
+                self.composite_and_present(fb_canvas, child_shm);
+            }
+            return PollOutcome::None;
+        }
+
+        if key.0 == KeyCode::F2 {
+            self.menu_open = !self.menu_open;
+            self.menu_sel = 0;
+            self.menu_item_sel = 0;
+            self.composite_and_present(fb_canvas, child_shm);
+            return PollOutcome::None;
+        }
+
+        if self.menu_open {
+            let tabs = 1 + self.active_menu_tabs();
+            match key.0 {
+                KeyCode::Left => {
+                    self.menu_sel = (self.menu_sel + tabs - 1) % tabs;
+                    self.menu_item_sel = 0;
+                    self.composite_and_present(fb_canvas, child_shm);
+                }
+                KeyCode::Right => {
+                    self.menu_sel = (self.menu_sel + 1) % tabs;
+                    self.menu_item_sel = 0;
+                    self.composite_and_present(fb_canvas, child_shm);
+                }
+                KeyCode::Up => {
+                    let n = self.dropdown_len(self.menu_sel).max(1);
+                    self.menu_item_sel = (self.menu_item_sel + n - 1) % n;
+                    self.composite_and_present(fb_canvas, child_shm);
+                }
+                KeyCode::Down => {
+                    let n = self.dropdown_len(self.menu_sel).max(1);
+                    self.menu_item_sel = (self.menu_item_sel + 1) % n;
+                    self.composite_and_present(fb_canvas, child_shm);
+                }
+                KeyCode::Esc | KeyCode::Tab => {
+                    self.menu_open = false;
+                    self.composite_and_present(fb_canvas, child_shm);
+                }
+                KeyCode::Enter => {
+                    return self.activate_menu_item(fb_canvas, child_shm);
+                }
+                _ => {}
+            }
+            return PollOutcome::None;
+        }
+
+        PollOutcome::Key(key.0, key.1)
+    }
+
+    fn activate_menu_item(
+        &mut self,
+        fb_canvas: &mut Canvas,
+        child_shm: Option<(u64, usize)>,
+    ) -> PollOutcome {
+        self.menu_open = false;
+        if self.menu_sel == 0 {
+            let (_, act_id) = self.sys_menu_entry(self.menu_item_sel);
+            match act_id {
+                SYS_ACT_PRIMARY => {
+                    if self.is_desktop {
+                        self.composite_and_present(fb_canvas, child_shm);
+                        return PollOutcome::Key(KeyCode::MenuAction, DESKTOP_START_ACTION);
+                    }
+                    return PollOutcome::SwitchApp("/system/apps/Launcher.hsapp/exec", 0);
+                }
+                SYS_ACT_ABOUT => {
+                    self.about_open = true;
+                    self.composite_and_present(fb_canvas, child_shm);
+                    return PollOutcome::None;
+                }
+                SYS_ACT_SETUP => {
+                    return PollOutcome::SwitchApp("/system/apps/Setup.hsapp/exec", 0);
+                }
+                SYS_ACT_REBOOT => {
+                    return PollOutcome::Power(true);
+                }
+                SYS_ACT_SHUTDOWN => {
+                    return PollOutcome::Power(false);
+                }
+                _ => {}
+            }
+        } else {
+            let slot = self.menu_sel - 1;
+            let tab = &self.app_menus[slot];
+            if self.menu_item_sel < tab.item_count {
+                let act_id = tab.items[self.menu_item_sel].action_id;
+                self.composite_and_present(fb_canvas, child_shm);
+                return PollOutcome::Key(KeyCode::MenuAction, act_id);
+            }
+        }
+        self.composite_and_present(fb_canvas, child_shm);
+        PollOutcome::None
     }
 
     fn poll_raw_key(&mut self) -> Option<(KeyCode, u8)> {

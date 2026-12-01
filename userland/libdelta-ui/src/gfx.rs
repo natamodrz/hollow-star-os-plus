@@ -1,12 +1,12 @@
 //! Modernized Hollow Star UI pixel canvas (`XRGB8888`) backed by `Shm`
 //! featuring lightened slate palette (`#131926`/`#1B2336`), Golden Yellow (`#F4B41A`) +
 //! Amber (`#FFD166`) accents, subtly rounded panels + concave Bezier star emblem,
-//! frosted blur, and Calibri/Monospace fonts.
+//! frosted blur, and Ubuntu-inspired / Monospace fonts.
 
-use crate::calibri::{FONT_HEIGHT, MONO_WIDTH, glyph_calibri, glyph_mono, measure_calibri};
 use crate::fx::{
     ArcSharpStyle, Rect, blur_rounded_panel, blur_tinted_panel, lerp_color, point_in_arc_sharp,
 };
+use crate::ubuntu::{FONT_HEIGHT, MONO_WIDTH, glyph_mono, glyph_ubuntu, measure_ubuntu};
 
 pub const FB_W: usize = 640;
 pub const FB_H: usize = 480;
@@ -414,13 +414,13 @@ impl Canvas {
         }
     }
 
-    /// Draws text using the Calibri-inspired proportional font at `scale`.
+    /// Draws text using the Ubuntu-inspired proportional font at `scale`.
     pub fn draw_text_scaled(&mut self, x: i32, y: i32, text: &str, color: u32, scale: i32) {
         let mut cx = x;
         let s = scale.max(1);
-        let max_x = self.width as i32 - 4;
+        let max_x = self.width as i32 - self.ox - 4;
         for ch in text.chars() {
-            let g = glyph_calibri(ch);
+            let g = glyph_ubuntu(ch);
             for (row, &mask) in g.rows.iter().enumerate() {
                 if mask == 0 {
                     continue;
@@ -443,12 +443,12 @@ impl Canvas {
     }
 
     pub fn draw_text_centered(&mut self, cx: i32, y: i32, text: &str, color: u32, scale: i32) {
-        let w = measure_calibri(text, scale);
+        let w = measure_ubuntu(text, scale);
         self.draw_text_scaled(cx - w / 2, y, text, color, scale);
     }
 
     pub fn draw_text_right(&mut self, x_right: i32, y: i32, text: &str, color: u32) {
-        let w = measure_calibri(text, 1);
+        let w = measure_ubuntu(text, 1);
         self.draw_text(x_right - w, y, text, color);
     }
 

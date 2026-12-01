@@ -2,28 +2,24 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Hollow Star OS+ Desktop Shell, Dock, Topbar & Centered Mini-Launcher (`/system/apps/Launcher.hsapp/exec`).
+//! Hollow Star OS+ Desktop Wallpaper, Bottom-Left Start Dock & Centered Start Window
+//! (`/system/apps/Launcher.hsapp/exec`).
 //!
-//! Layout (`TBA-1`):
+//! Layout:
 //! - Clean Desktop wallpaper with ONLY a **large clock** centered near the top and **date** below it.
-//! - **Topbar** (visible on Desktop / Mini-Launcher, hidden inside running apps):
-//!   - Left: time & date, battery level, Wi-Fi/Ethernet (`<..>`), Bluetooth.
-//!   - Right: `[★ Logo]`, `File`/`Plik`, `Edit`/`Edycja`, `View`/`Widok` dropdown menus.
-//!   - Zero `CYBERDECK` labels.
-//! - **Dock** in the **bottom-left corner** with frosted glass blur: `[3x3 squares Launcher]` + `{pinned apps}`.
-//! - **Mini-Launcher** opens **centered in a small frosted-blur window** with smooth animation.
-//! - Launching any app exits Launcher and lets the app run **100% fullscreen** (hiding Topbar & Dock).
+//! - Global **Topbar** is rendered persistently on top by `compositor` (`svc.desktop`):
+//!   - Left: `[★ Logo]` + contextual menus (`File`/`Plik`, `Edit`/`Edycja`, `View`/`Widok`).
+//!   - Right: time & date, battery level, Wi-Fi/Ethernet (`<..>`), Bluetooth.
+//! - **Dock** in the **bottom-left corner** with frosted glass blur: `[★ Start]` + `{pinned apps}`.
+//! - **Start Window** opens **centered in a small frosted-blur window** with smooth animation.
 
-use libdelta_ui::calibri::measure_calibri;
-use libdelta_ui::delta_abi::{KeyCode, SVC_VFS, SysCaps};
+use libdelta_ui::delta_abi::{KeyCode, SVC_VFS};
 use libdelta_ui::gfx::{
-    ACCENT_AMBER, ACCENT_YELLOW, BAR_H, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL,
-    PANEL_ALT, TEXT,
+    ACCENT_AMBER, ACCENT_YELLOW, BAR_H, BG, BORDER, CYAN, Canvas, MUTED, PANEL, PANEL_ALT, TEXT,
 };
 use libdelta_ui::{
     ArcSharpStyle, BufWriter, CornerStyle, DesktopClient, IconKind, Lang, OsConfig, Rect,
-    draw_battery_icon, draw_bluetooth_icon, draw_launcher_grid_icon, draw_network_icon,
-    draw_rich_icon, ease_out_cubic, lerp_color, sleep_ms, tr,
+    draw_rich_icon, draw_start_pill, ease_out_cubic, measure_ubuntu, sleep_ms, tr,
 };
 
 struct AppEntry {
@@ -118,97 +114,58 @@ const APPS: [AppEntry; 10] = [
     },
 ];
 
+const START_PILL_W: i32 = 76;
+
+const ACT_NEW_TERM: u8 = 1;
+const ACT_EXPLORER: u8 = 2;
+const ACT_NEW_NOTE: u8 = 3;
+const ACT_SETTINGS: u8 = 4;
+const ACT_TOGGLE_LANG: u8 = 10;
+const ACT_TOGGLE_START: u8 = 11;
+const ACT_SYSINFO: u8 = 20;
+const ACT_RESET_SETUP: u8 = 21;
+const ACT_FROM_SYSTEM_START: u8 = 200;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FocusArea {
     Dock,
-    LauncherWindow,
-    TopbarMenu,
+    StartWindow,
 }
 
-#[derive(Clone, Copy)]
-enum MenuAction {
-    OpenLauncher,
-    LaunchApp(usize),
-    ToggleLang,
-    ResetSetup,
-    AboutToggle,
-}
+fn register_desktop_menus(desktop: &DesktopClient, lang: Lang) {
+    let file_lbl = tr(lang, "File", "Plik");
+    let edit_lbl = tr(lang, "Edit", "Edycja");
+    let view_lbl = tr(lang, "View", "Widok");
 
-struct MenuOption {
-    en: &'static str,
-    pl: &'static str,
-    action: MenuAction,
-}
+    let file_items = [
+        (ACT_NEW_TERM, tr(lang, "New Terminal", "Nowy Terminal")),
+        (ACT_EXPLORER, tr(lang, "File Explorer", "Menedzer Plikow")),
+        (
+            ACT_NEW_NOTE,
+            tr(lang, "New Note (.md)", "Nowa Notatka (.md)"),
+        ),
+        (ACT_SETTINGS, tr(lang, "Settings", "Ustawienia")),
+    ];
+    let edit_items = [
+        (ACT_TOGGLE_LANG, tr(lang, "Switch EN / PL", "Zmien EN / PL")),
+        (ACT_TOGGLE_START, tr(lang, "Open Start", "Otworz Start")),
+    ];
+    let view_items = [
+        (
+            ACT_SYSINFO,
+            tr(lang, "System Info", "Informacje o Systemie"),
+        ),
+        (
+            ACT_RESET_SETUP,
+            tr(lang, "Re-run 1st Setup", "Przywroc 1st Setup"),
+        ),
+    ];
 
-const LOGO_MENU: [MenuOption; 3] = [
-    MenuOption {
-        en: "Open Launcher",
-        pl: "Otwórz Launcher",
-        action: MenuAction::OpenLauncher,
-    },
-    MenuOption {
-        en: "About Hollow Star+",
-        pl: "O systemie Hollow Star+",
-        action: MenuAction::AboutToggle,
-    },
-    MenuOption {
-        en: "1st Setup Wizard",
-        pl: "Kreator 1st Setup",
-        action: MenuAction::LaunchApp(9),
-    },
-];
-
-const FILE_MENU: [MenuOption; 3] = [
-    MenuOption {
-        en: "New Terminal",
-        pl: "Nowy Terminal",
-        action: MenuAction::LaunchApp(0),
-    },
-    MenuOption {
-        en: "File Explorer",
-        pl: "Menedżer Plików",
-        action: MenuAction::LaunchApp(3),
-    },
-    MenuOption {
-        en: "New Note (.md)",
-        pl: "Nowa Notatka (.md)",
-        action: MenuAction::LaunchApp(2),
-    },
-];
-
-const EDIT_MENU: [MenuOption; 2] = [
-    MenuOption {
-        en: "System Settings",
-        pl: "Ustawienia Systemu",
-        action: MenuAction::LaunchApp(7),
-    },
-    MenuOption {
-        en: "Switch EN / PL",
-        pl: "Zmień język EN / PL",
-        action: MenuAction::ToggleLang,
-    },
-];
-
-const VIEW_MENU: [MenuOption; 2] = [
-    MenuOption {
-        en: "System Info",
-        pl: "Informacje o Systemie",
-        action: MenuAction::LaunchApp(1),
-    },
-    MenuOption {
-        en: "Re-run 1st Setup",
-        pl: "Przywróć 1st Setup",
-        action: MenuAction::ResetSetup,
-    },
-];
-
-fn menu_items(menu_idx: usize) -> &'static [MenuOption] {
-    match menu_idx {
-        0 => &LOGO_MENU,
-        1 => &FILE_MENU,
-        2 => &EDIT_MENU,
-        _ => &VIEW_MENU,
-    }
+    desktop.set_contextual_menus(&[
+        (file_lbl, &file_items),
+        (edit_lbl, &edit_items),
+        (view_lbl, &view_items),
+    ]);
 }
 
 #[unsafe(no_mangle)]
@@ -217,19 +174,15 @@ fn delta_main() -> usize {
         return 1;
     };
     let vfs = libdelta::wait_for_service(SVC_VFS);
-    let caps = libdelta::sys_caps().unwrap_or_else(|_| SysCaps::empty());
 
     let mut cfg = OsConfig::defaults();
     cfg.load_from_vfs(vfs);
+    register_desktop_menus(&desktop, cfg.lang);
 
     let blur_bytes = desktop.canvas.width * desktop.canvas.height * 4;
     let blur_shm = libdelta::shm_create(blur_bytes).ok();
 
-    let dkex_count = count_entries(vfs, "/system/Library/Extensions", ".dkex");
-    let bundle_count =
-        count_entries(vfs, "/system/apps", ".hsapp") + count_entries(vfs, "/user/apps", ".hsapp");
-
-    let mut state = DesktopUiState::new(cfg, caps, bundle_count, dkex_count);
+    let mut state = DesktopUiState::new(cfg);
     let mut dirty = true;
     let mut last_clock_ms = libdelta::uptime_ms();
 
@@ -257,10 +210,68 @@ fn delta_main() -> usize {
             continue;
         };
 
-        // Direct numeric shortcuts `1..9, 0` work seamlessly from Desktop or Mini-Launcher.
+        if key == KeyCode::MenuAction {
+            match ch {
+                ACT_NEW_TERM => {
+                    launch_app(&mut desktop, &state, blur_shm, 0);
+                    cleanup_blur(blur_shm);
+                    return 0;
+                }
+                ACT_NEW_NOTE => {
+                    launch_app(&mut desktop, &state, blur_shm, 2);
+                    cleanup_blur(blur_shm);
+                    return 0;
+                }
+                ACT_EXPLORER => {
+                    launch_app(&mut desktop, &state, blur_shm, 3);
+                    cleanup_blur(blur_shm);
+                    return 0;
+                }
+                ACT_SETTINGS => {
+                    launch_app(&mut desktop, &state, blur_shm, 7);
+                    cleanup_blur(blur_shm);
+                    return 0;
+                }
+                ACT_SYSINFO => {
+                    launch_app(&mut desktop, &state, blur_shm, 1);
+                    cleanup_blur(blur_shm);
+                    return 0;
+                }
+                ACT_TOGGLE_LANG => {
+                    state.cfg.lang = if state.cfg.lang == Lang::En {
+                        Lang::Pl
+                    } else {
+                        Lang::En
+                    };
+                    state.cfg.save_to_vfs(vfs);
+                    register_desktop_menus(&desktop, state.cfg.lang);
+                    desktop.notify_config_updated();
+                    dirty = true;
+                }
+                ACT_TOGGLE_START | ACT_FROM_SYSTEM_START => {
+                    if state.focus == FocusArea::Dock {
+                        state.focus = FocusArea::StartWindow;
+                        animate_start_window(&mut desktop, &state, blur_shm, true);
+                    } else {
+                        animate_start_window(&mut desktop, &state, blur_shm, false);
+                        state.focus = FocusArea::Dock;
+                    }
+                    dirty = true;
+                }
+                ACT_RESET_SETUP => {
+                    state.cfg.setup_done = false;
+                    state.cfg.save_to_vfs(vfs);
+                    desktop.notify_config_updated();
+                    dirty = true;
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        // Direct numeric shortcuts `1..9, 0` work seamlessly from Desktop or Start Window.
         if key == KeyCode::Char
             && let Some(app_idx) = char_to_app_idx(ch)
-            && state.focus != FocusArea::TopbarMenu
         {
             launch_app(&mut desktop, &state, blur_shm, app_idx);
             cleanup_blur(blur_shm);
@@ -280,31 +291,25 @@ fn delta_main() -> usize {
                     dirty = true;
                 }
                 KeyCode::Tab => {
-                    state.focus = FocusArea::TopbarMenu;
-                    state.menu_open = true;
-                    state.menu_item_sel = 0;
-                    dirty = true;
-                }
-                KeyCode::Up => {
-                    state.focus = FocusArea::LauncherWindow;
-                    animate_launcher_window(&mut desktop, &state, blur_shm, true);
-                    dirty = true;
+                    desktop.open_topbar_menu();
                 }
                 KeyCode::Char if ch == b'm' || ch == b'M' => {
-                    state.focus = FocusArea::TopbarMenu;
-                    state.menu_open = true;
-                    state.menu_item_sel = 0;
+                    desktop.open_topbar_menu();
+                }
+                KeyCode::Up => {
+                    state.focus = FocusArea::StartWindow;
+                    animate_start_window(&mut desktop, &state, blur_shm, true);
                     dirty = true;
                 }
                 KeyCode::Char if ch == b'l' || ch == b'L' || ch == b' ' => {
-                    state.focus = FocusArea::LauncherWindow;
-                    animate_launcher_window(&mut desktop, &state, blur_shm, true);
+                    state.focus = FocusArea::StartWindow;
+                    animate_start_window(&mut desktop, &state, blur_shm, true);
                     dirty = true;
                 }
                 KeyCode::Enter => {
                     if state.dock_sel == 0 {
-                        state.focus = FocusArea::LauncherWindow;
-                        animate_launcher_window(&mut desktop, &state, blur_shm, true);
+                        state.focus = FocusArea::StartWindow;
+                        animate_start_window(&mut desktop, &state, blur_shm, true);
                         dirty = true;
                     } else if let Some(app_idx) = state.dock_app_at(state.dock_sel) {
                         launch_app(&mut desktop, &state, blur_shm, app_idx);
@@ -312,13 +317,9 @@ fn delta_main() -> usize {
                         return 0;
                     }
                 }
-                KeyCode::Esc if state.about_open => {
-                    state.about_open = false;
-                    dirty = true;
-                }
                 _ => {}
             },
-            FocusArea::LauncherWindow => match key {
+            FocusArea::StartWindow => match key {
                 KeyCode::Right | KeyCode::Tab => {
                     state.launcher_sel = (state.launcher_sel + 1) % APPS.len();
                     dirty = true;
@@ -351,76 +352,7 @@ fn delta_main() -> usize {
                     return 0;
                 }
                 KeyCode::Esc | KeyCode::Char if key == KeyCode::Esc || ch == b'l' || ch == b'L' => {
-                    animate_launcher_window(&mut desktop, &state, blur_shm, false);
-                    state.focus = FocusArea::Dock;
-                    dirty = true;
-                }
-                _ => {}
-            },
-            FocusArea::TopbarMenu => match key {
-                KeyCode::Left => {
-                    state.menu_sel = (state.menu_sel + 3) % 4;
-                    state.menu_item_sel = 0;
-                    dirty = true;
-                }
-                KeyCode::Right => {
-                    state.menu_sel = (state.menu_sel + 1) % 4;
-                    state.menu_item_sel = 0;
-                    dirty = true;
-                }
-                KeyCode::Down => {
-                    let len = menu_items(state.menu_sel).len();
-                    state.menu_item_sel = (state.menu_item_sel + 1) % len;
-                    dirty = true;
-                }
-                KeyCode::Up => {
-                    let len = menu_items(state.menu_sel).len();
-                    state.menu_item_sel = (state.menu_item_sel + len - 1) % len;
-                    dirty = true;
-                }
-                KeyCode::Enter => {
-                    let items = menu_items(state.menu_sel);
-                    let opt = &items[state.menu_item_sel.min(items.len() - 1)];
-                    state.menu_open = false;
-                    match opt.action {
-                        MenuAction::OpenLauncher => {
-                            state.focus = FocusArea::LauncherWindow;
-                            animate_launcher_window(&mut desktop, &state, blur_shm, true);
-                        }
-                        MenuAction::LaunchApp(idx) => {
-                            launch_app(&mut desktop, &state, blur_shm, idx);
-                            cleanup_blur(blur_shm);
-                            return 0;
-                        }
-                        MenuAction::ToggleLang => {
-                            state.cfg.lang = if state.cfg.lang == Lang::En {
-                                Lang::Pl
-                            } else {
-                                Lang::En
-                            };
-                            state.cfg.save_to_vfs(vfs);
-                            desktop.notify_config_updated();
-                            state.focus = FocusArea::Dock;
-                        }
-                        MenuAction::ResetSetup => {
-                            state.cfg.setup_done = false;
-                            state.cfg.save_to_vfs(vfs);
-                            state.focus = FocusArea::Dock;
-                        }
-                        MenuAction::AboutToggle => {
-                            state.about_open = !state.about_open;
-                            state.focus = FocusArea::Dock;
-                        }
-                    }
-                    dirty = true;
-                }
-                KeyCode::Esc | KeyCode::Tab => {
-                    state.menu_open = false;
-                    state.focus = FocusArea::Dock;
-                    dirty = true;
-                }
-                KeyCode::Char if ch == b'm' || ch == b'M' => {
-                    state.menu_open = false;
+                    animate_start_window(&mut desktop, &state, blur_shm, false);
                     state.focus = FocusArea::Dock;
                     dirty = true;
                 }
@@ -446,32 +378,18 @@ fn cleanup_blur(blur_shm: Option<(u64, usize)>) {
 
 struct DesktopUiState {
     cfg: OsConfig,
-    caps: SysCaps,
-    bundle_count: u32,
-    dkex_count: u32,
     focus: FocusArea,
     dock_sel: usize,
     launcher_sel: usize,
-    menu_sel: usize,
-    menu_open: bool,
-    menu_item_sel: usize,
-    about_open: bool,
 }
 
 impl DesktopUiState {
-    fn new(cfg: OsConfig, caps: SysCaps, bundle_count: u32, dkex_count: u32) -> Self {
+    fn new(cfg: OsConfig) -> Self {
         Self {
             cfg,
-            caps,
-            bundle_count,
-            dkex_count,
             focus: FocusArea::Dock,
             dock_sel: 0,
             launcher_sel: 0,
-            menu_sel: 0,
-            menu_open: false,
-            menu_item_sel: 0,
-            about_open: false,
         }
     }
 
@@ -509,17 +427,16 @@ fn launch_app(
     app_idx: usize,
 ) {
     let entry = &APPS[app_idx.min(APPS.len() - 1)];
-    // Brief smooth zoom-out transition toward fullscreen before spawning child `.hsapp`.
     let w = desktop.canvas.width as i32;
     let h = desktop.canvas.height as i32;
     for step in 1..=3u32 {
         let p = (ease_out_cubic((step * 65_536) / 3) >> 8) as i32;
         render_scene(desktop, state, blur_shm, None);
         let cw = 180 + ((w - 180) * p) / 255;
-        let ch = 120 + ((h - 120) * p) / 255;
+        let ch = 120 + ((h - BAR_H as i32 - 120) * p) / 255;
         desktop.canvas.draw_arc_box(
             (w - cw) / 2,
-            (h - ch) / 2,
+            BAR_H as i32 + ((h - BAR_H as i32 - ch) / 2),
             cw,
             ch,
             ArcSharpStyle::modal(),
@@ -533,7 +450,7 @@ fn launch_app(
     desktop.request_launch(entry.exec_path, entry.arg);
 }
 
-fn animate_launcher_window(
+fn animate_start_window(
     desktop: &mut DesktopClient,
     state: &DesktopUiState,
     blur_shm: Option<(u64, usize)>,
@@ -565,37 +482,27 @@ fn render_scene(
     launcher_scale_q8: Option<i32>,
 ) {
     let c = &mut desktop.canvas;
-    let w = c.width;
-    let h = c.height;
+    c.set_origin(0, 0);
 
     draw_wallpaper(c);
     draw_desktop_clock_and_date(c, &state.cfg);
-    draw_topbar(c, state, blur_shm);
     draw_dock(c, state, blur_shm);
 
-    if state.focus == FocusArea::LauncherWindow || launcher_scale_q8.is_some() {
-        draw_centered_launcher_window(c, state, blur_shm, launcher_scale_q8.unwrap_or(255));
-    } else if state.menu_open && state.focus == FocusArea::TopbarMenu {
-        draw_topbar_dropdown(c, state, blur_shm);
-    } else if state.about_open {
-        draw_about_modal(c, state, blur_shm);
+    if state.focus == FocusArea::StartWindow || launcher_scale_q8.is_some() {
+        draw_centered_start_window(c, state, blur_shm, launcher_scale_q8.unwrap_or(255));
     }
-    let _ = (w, h);
 }
 
 fn draw_wallpaper(c: &mut Canvas) {
     let w = c.width as i32;
     let h = c.height as i32;
 
-    // Rich deep-slate atmospheric night sky gradient
     c.fill_gradient_v(0, 0, w, h / 2, 0x000A_0F1D, 0x0015_2038);
     c.fill_gradient_v(0, h / 2, w, h - h / 2, 0x0015_2038, 0x001D_2A44);
 
-    // Subtle warm golden horizon aura near the upper clock and bottom-left dock
     c.fill_rect_alpha(w / 2 - 140, 48, 280, 96, 0x002B_2418, 42);
-    c.fill_rect_alpha(12, h - 108, 260, 88, 0x0022_3354, 48);
+    c.fill_rect_alpha(12, h - 108, 280, 88, 0x0022_3354, 48);
 
-    // Delicate crisp starfield
     const STARS: [(u16, u16, u8); 28] = [
         (42, 64, 1),
         (110, 148, 2),
@@ -637,7 +544,6 @@ fn draw_wallpaper(c: &mut Canvas) {
         }
     }
 
-    // Subtle Hollow Star watermark centered softly on desktop
     c.draw_arc_star(w / 2, h / 2 + 12, 64, 0x0024_304A, 0x002D_384E);
 }
 
@@ -653,11 +559,9 @@ fn draw_desktop_clock_and_date(c: &mut Canvas, cfg: &OsConfig) {
     tw.str(":");
     tw.u32_pad2(u32::from(cfg.clock_mm));
 
-    // Soft shadow for depth behind large clock
     c.draw_text_centered(cx + 2, top_y + 2, tw.as_str(), 0x0005_0811, clock_scale);
     c.draw_text_centered(cx, top_y, tw.as_str(), TEXT, clock_scale);
 
-    // Date directly below the large clock
     let date_y = top_y + 14 * clock_scale + 10;
     let mut dbuf = [0u8; 32];
     let mut dw = BufWriter::new(&mut dbuf);
@@ -699,157 +603,23 @@ fn month_name(lang: Lang, m: u8) -> &'static str {
     }
 }
 
-/// Topbar: LEFT = time & date, battery, Wi-Fi/Ethernet `<..>`, Bluetooth; RIGHT = Logo, File, Edit, View.
-fn draw_topbar(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usize)>) {
-    let w = c.width;
-    let h = c.height;
-    let bar_h = BAR_H as i32;
-
-    if let Some(scratch) = blur_scratch(blur_shm, w, h) {
-        c.blur_tinted(Rect::new(0, 0, w as i32, bar_h), 3, PANEL, 195, scratch);
-    } else {
-        c.fill_rect(0, 0, w as i32, bar_h, PANEL);
-    }
-    c.fill_gradient_h(0, bar_h - 1, w as i32, 1, ACCENT_YELLOW, BORDER);
-
-    // LEFT side: time & date, battery, Wi-Fi/Ethernet (<..>), Bluetooth
-    let mut lx = 10;
-    let mut td = [0u8; 24];
-    let mut tdw = BufWriter::new(&mut td);
-    tdw.u32_pad2(u32::from(state.cfg.clock_hh));
-    tdw.str(":");
-    tdw.u32_pad2(u32::from(state.cfg.clock_mm));
-    tdw.str("  ");
-    tdw.u32_pad2(u32::from(state.cfg.date_day));
-    tdw.str(".");
-    tdw.u32_pad2(u32::from(state.cfg.date_month));
-    c.draw_text(lx, 7, tdw.as_str(), TEXT);
-    lx += measure_calibri(tdw.as_str(), 1) + 12;
-
-    draw_battery_icon(c, lx, 8, 94);
-    c.draw_text(lx + 23, 7, "94%", OK_GREEN);
-    lx += 56;
-
-    draw_network_icon(c, lx, 7, state.caps.has_wifi != 0);
-    lx += 36;
-
-    draw_bluetooth_icon(c, lx, 8, state.caps.has_bluetooth != 0);
-
-    // RIGHT side: menu bar (Logo ★, File/Plik, Edit/Edycja, View/Widok) — NO "CYBERDECK"
-    let labels = topbar_menu_labels(state.cfg.lang);
-    let active_menu = state.focus == FocusArea::TopbarMenu;
-    let mut rx = w as i32 - 10;
-
-    for idx in (0..4).rev() {
-        let lbl = labels[idx];
-        let item_w = if idx == 0 {
-            24
-        } else {
-            measure_calibri(lbl, 1) + 14
-        };
-        rx -= item_w;
-        let selected = active_menu && state.menu_sel == idx;
-        if selected {
-            c.draw_arc_box(
-                rx,
-                4,
-                item_w,
-                bar_h - 8,
-                ArcSharpStyle::cyberdeck_card(),
-                PANEL_ALT,
-                ACCENT_YELLOW,
-                ACCENT_AMBER,
-            );
-        }
-        if idx == 0 {
-            c.draw_arc_star(rx + item_w / 2, bar_h / 2, 7, ACCENT_YELLOW, ACCENT_AMBER);
-        } else {
-            c.draw_text(rx + 7, 7, lbl, if selected { ACCENT_AMBER } else { TEXT });
-        }
-        rx -= 4;
-    }
-}
-
-fn topbar_menu_labels(lang: Lang) -> [&'static str; 4] {
-    [
-        "*",
-        tr(lang, "File", "Plik"),
-        tr(lang, "Edit", "Edycja"),
-        tr(lang, "View", "Widok"),
-    ]
-}
-
-fn menu_right_edge(c_w: i32, lang: Lang, target_idx: usize) -> i32 {
-    let labels = topbar_menu_labels(lang);
-    let mut rx = c_w - 10;
-    for idx in (0..4).rev() {
-        let item_w = if idx == 0 {
-            24
-        } else {
-            measure_calibri(labels[idx], 1) + 14
-        };
-        if idx == target_idx {
-            return rx;
-        }
-        rx -= item_w + 4;
-    }
-    c_w - 10
-}
-
-fn draw_topbar_dropdown(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usize)>) {
-    let items = menu_items(state.menu_sel);
-    let drop_w = 196;
-    let row_h = 28;
-    let drop_h = items.len() as i32 * row_h + 12;
-    let right_x = menu_right_edge(c.width as i32, state.cfg.lang, state.menu_sel);
-    let drop_x = (right_x - drop_w).max(8);
-    let drop_y = BAR_H as i32 + 4;
-    let rect = Rect::new(drop_x, drop_y, drop_w, drop_h);
-
-    if let Some(scratch) = blur_scratch(blur_shm, c.width, c.height) {
-        c.draw_frosted_box(
-            rect,
-            ArcSharpStyle::modal(),
-            4,
-            PANEL,
-            195,
-            ACCENT_YELLOW,
-            ACCENT_AMBER,
-            scratch,
-        );
-    } else {
-        c.draw_box(drop_x, drop_y, drop_w, drop_h, PANEL, ACCENT_YELLOW);
-    }
-
-    for (i, opt) in items.iter().enumerate() {
-        let ry = drop_y + 6 + (i as i32) * row_h;
-        let sel = i == state.menu_item_sel;
-        if sel {
-            c.fill_rect(drop_x + 6, ry, drop_w - 12, row_h - 2, PANEL_ALT);
-            c.fill_rect(drop_x + 6, ry + 4, 3, row_h - 10, ACCENT_YELLOW);
-        }
-        let label = tr(state.cfg.lang, opt.en, opt.pl);
-        c.draw_text(
-            drop_x + 16,
-            ry + 5,
-            label,
-            if sel { ACCENT_AMBER } else { TEXT },
-        );
-    }
-}
-
-/// Bottom-left Dock: `[3x3 separated cubes Launcher]` + `{pinned apps}`.
+/// Bottom-left Dock: `[★ Start]` + `{pinned apps}`.
 fn draw_dock(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usize)>) {
     let w = c.width;
     let h = c.height;
     let (pins, pin_count) = state.pinned_indices();
-    let slots = 1 + pin_count;
     let icon_sz = 34i32;
     let slot_gap = 10i32;
     let div_w = if pin_count > 0 { 12 } else { 0 };
     let pad_x = 12i32;
     let dock_h = 52i32;
-    let dock_w = pad_x * 2 + (slots as i32) * icon_sz + ((slots as i32 - 1) * slot_gap) + div_w;
+    let dock_w = pad_x * 2
+        + START_PILL_W
+        + if pin_count > 0 {
+            slot_gap + div_w + (pin_count as i32) * icon_sz + ((pin_count as i32 - 1) * slot_gap)
+        } else {
+            0
+        };
     let dock_x = 14i32;
     let dock_y = (h as i32 - dock_h - 12).max(BAR_H as i32 + 20);
 
@@ -879,14 +649,14 @@ fn draw_dock(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usiz
     let mut cur_x = dock_x + pad_x;
     let icon_y = dock_y + (dock_h - icon_sz) / 2 - 1;
 
-    // Slot 0: 3x3 separated cubes Launcher icon
-    let launcher_focused = dock_active && state.dock_sel == 0;
-    draw_launcher_grid_icon(c, cur_x, icon_y, icon_sz, launcher_focused);
-    if launcher_focused {
+    // Slot 0: tactile Start pill button (replacing 3x3 cubes icon)
+    let start_focused = dock_active && state.dock_sel == 0;
+    draw_start_pill(c, cur_x, icon_y, START_PILL_W, icon_sz, start_focused);
+    if start_focused {
         c.fill_gradient_h(
-            cur_x + 6,
+            cur_x + 8,
             dock_y + dock_h - 5,
-            icon_sz - 12,
+            START_PILL_W - 16,
             3,
             ACCENT_YELLOW,
             ACCENT_AMBER,
@@ -894,7 +664,7 @@ fn draw_dock(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usiz
     }
 
     if pin_count > 0 {
-        cur_x += icon_sz + slot_gap;
+        cur_x += START_PILL_W + slot_gap;
         c.fill_rect(cur_x + 3, dock_y + 10, 1, dock_h - 20, BORDER);
         cur_x += div_w;
     }
@@ -918,17 +688,16 @@ fn draw_dock(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usiz
         cur_x += icon_sz + slot_gap;
     }
 
-    // Tooltip pill cleanly floating right above the focused Dock icon
-    if dock_active && state.focus != FocusArea::LauncherWindow {
+    if dock_active && state.focus != FocusArea::StartWindow {
         let tip = if state.dock_sel == 0 {
-            tr(state.cfg.lang, "Launcher (3x3)", "Launcher (3x3)")
+            "Start"
         } else if let Some(app_idx) = state.dock_app_at(state.dock_sel) {
             tr(state.cfg.lang, APPS[app_idx].en, APPS[app_idx].pl)
         } else {
             ""
         };
         if !tip.is_empty() {
-            let tw = measure_calibri(tip, 1) + 20;
+            let tw = measure_ubuntu(tip, 1) + 20;
             let tx = dock_x;
             let ty = dock_y - 26;
             c.draw_arc_box(
@@ -946,8 +715,8 @@ fn draw_dock(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usiz
     }
 }
 
-/// Centered compact frosted-blur mini-window Launcher.
-fn draw_centered_launcher_window(
+/// Centered compact frosted-blur Start mini-window (without `.hsapp` / `.dkex` counts).
+fn draw_centered_start_window(
     c: &mut Canvas,
     state: &DesktopUiState,
     blur_shm: Option<(u64, usize)>,
@@ -999,25 +768,21 @@ fn draw_centered_launcher_window(
         return;
     }
 
-    // Mini-window Header
     c.draw_arc_star(win_x + 22, win_y + 20, 8, ACCENT_YELLOW, ACCENT_AMBER);
     c.draw_text(
         win_x + 36,
         win_y + 12,
-        tr(lang, "Applications", "Aplikacje"),
+        tr(lang, "Start - Applications", "Start - Aplikacje"),
         ACCENT_YELLOW,
     );
-
-    let mut stats = [0u8; 40];
-    let mut sw = BufWriter::new(&mut stats);
-    sw.u32(state.bundle_count);
-    sw.str(" .hsapp | ");
-    sw.u32(state.dkex_count);
-    sw.str(" .dkex");
-    c.draw_text_right(win_x + win_w - 16, win_y + 12, sw.as_str(), MUTED);
+    c.draw_text_right(
+        win_x + win_w - 16,
+        win_y + 12,
+        tr(lang, "[1-9,0]", "[1-9,0]"),
+        MUTED,
+    );
     c.fill_gradient_h(win_x + 14, win_y + 36, win_w - 28, 1, ACCENT_YELLOW, BORDER);
 
-    // 5 columns x 2 rows grid inside the small centered window
     let cols = 5i32;
     let pad_x = 16i32;
     let gap = 8i32;
@@ -1071,58 +836,10 @@ fn draw_centered_launcher_window(
         win_y + win_h - 24,
         tr(
             lang,
-            "[Enter / 1-9,0] Open Fullscreen   [P] Pin to Dock   [Esc] Close",
-            "[Enter / 1-9,0] Otwórz   [P] Przypnij do Docka   [Esc] Zamknij",
+            "[Enter] Open Fullscreen   [P] Pin to Dock   [Esc] Close",
+            "[Enter] Otworz   [P] Przypnij do Docka   [Esc] Zamknij",
         ),
         CYAN,
         1,
     );
-}
-
-fn draw_about_modal(c: &mut Canvas, state: &DesktopUiState, blur_shm: Option<(u64, usize)>) {
-    let w = 360.min(c.width as i32 - 40);
-    let h = 160;
-    let x = (c.width as i32 - w) / 2;
-    let y = (c.height as i32 - h) / 2;
-    let rect = Rect::new(x, y, w, h);
-    if let Some(scratch) = blur_scratch(blur_shm, c.width, c.height) {
-        c.draw_frosted_box(
-            rect,
-            ArcSharpStyle::modal(),
-            4,
-            PANEL,
-            200,
-            ACCENT_YELLOW,
-            ACCENT_AMBER,
-            scratch,
-        );
-    }
-    c.draw_arc_star(x + w / 2, y + 34, 14, ACCENT_YELLOW, ACCENT_AMBER);
-    c.draw_text_centered(x + w / 2, y + 60, "Hollow Star OS+ v0.6.0-rc.2", TEXT, 1);
-    c.draw_text_centered(
-        x + w / 2,
-        y + 84,
-        state.caps.board_name_str(),
-        ACCENT_AMBER,
-        1,
-    );
-    c.draw_text_centered(
-        x + w / 2,
-        y + 114,
-        tr(state.cfg.lang, "[Esc] Close", "[Esc] Zamknij"),
-        MUTED,
-        1,
-    );
-    let _ = lerp_color;
-}
-
-fn count_entries(vfs: usize, dir: &str, suffix: &str) -> u32 {
-    let mut buf = [0u8; 1024];
-    let Ok(n) = libdelta::vfs_readdir(vfs, dir, &mut buf) else {
-        return 0;
-    };
-    let Ok(listing) = core::str::from_utf8(&buf[..n]) else {
-        return 0;
-    };
-    listing.lines().filter(|l| l.contains(suffix)).count() as u32
 }

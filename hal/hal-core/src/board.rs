@@ -97,4 +97,14 @@ pub trait Board {
 
     /// Permanently halts the calling CPU core in a low-power state.
     fn halt(&self) -> !;
+
+    /// Performs a hardware watchdog / platform reset.
+    fn reboot(&self) -> ! {
+        self.halt()
+    }
+
+    /// Powers down / halts the platform cleanly.
+    fn shutdown(&self) -> ! {
+        self.halt()
+    }
 }

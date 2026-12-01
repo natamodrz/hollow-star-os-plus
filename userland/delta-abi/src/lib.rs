@@ -71,7 +71,14 @@ pub const MSG_DESKTOP_LAUNCH: u64 = 0x704;
 pub const MSG_DESKTOP_EXIT_TO_SHELL: u64 = 0x705;
 pub const MSG_DESKTOP_REFRESH_CFG: u64 = 0x706;
 pub const MSG_DESKTOP_SET_MODE: u64 = 0x707;
+pub const MSG_DESKTOP_POWER: u64 = 0x708;
+pub const MSG_DESKTOP_SET_MENU: u64 = 0x709;
+pub const MSG_DESKTOP_OPEN_MENU: u64 = 0x70A;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
+
+/// Power management sub-commands passed to [`SyscallId::PowerControl`] and [`MSG_DESKTOP_POWER`].
+pub const POWER_CMD_REBOOT: usize = 1;
+pub const POWER_CMD_SHUTDOWN: usize = 2;
 
 /// Maximum inline payload size inside [`IpcMessage`].
 pub const IPC_MAX_DATA: usize = 96;
@@ -89,6 +96,7 @@ pub enum SyscallId {
     SpawnElf = 3,
     WaitPid = 4,
     GetSysCaps = 5,
+    PowerControl = 6,
     PortCreate = 10,
     PortSend = 11,
     PortRecv = 12,
@@ -125,6 +133,7 @@ impl SyscallId {
             3 => Some(Self::SpawnElf),
             4 => Some(Self::WaitPid),
             5 => Some(Self::GetSysCaps),
+            6 => Some(Self::PowerControl),
             10 => Some(Self::PortCreate),
             11 => Some(Self::PortSend),
             12 => Some(Self::PortRecv),
@@ -349,6 +358,8 @@ pub enum KeyCode {
     CtrlN = 15,
     CtrlF = 16,
     AltTab = 17,
+    /// Action dispatched from a Topbar contextual app menu item (`ch = action_id`).
+    MenuAction = 18,
 }
 
 impl KeyCode {
@@ -371,6 +382,7 @@ impl KeyCode {
             15 => Self::CtrlN,
             16 => Self::CtrlF,
             17 => Self::AltTab,
+            18 => Self::MenuAction,
             _ => Self::None,
         }
     }

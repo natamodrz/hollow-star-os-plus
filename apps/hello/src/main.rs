@@ -7,8 +7,8 @@
 
 use libdelta_ui::delta_abi::{KeyCode, SVC_DESKTOP, SVC_VFS};
 use libdelta_ui::gfx::{
-    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_H, APP_W, BG, BORDER, CYAN, MUTED, OK_GREEN, PANEL,
-    TEXT,
+    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_H, APP_W, BAR_H, BG, BORDER, CYAN, MUTED, OK_GREEN,
+    PANEL, TEXT,
 };
 use libdelta_ui::{ArcSharpStyle, BufWriter, DesktopClient, IconKind, draw_icon_2x};
 
@@ -57,11 +57,16 @@ fn delta_main() -> usize {
             dw.str("static fallback");
         }
 
+        desktop.set_contextual_menus(&[
+            ("Bundle", &[(1, "Return to Desktop")]),
+            ("Power", &[(10, "Reboot / Reset"), (11, "Shut Down")]),
+        ]);
+
         let c = &mut desktop.canvas;
         c.set_origin(0, 0);
         c.clear(BG);
         let ox = ((c.width as i32) - 640) / 2;
-        let oy = ((c.height as i32) - 452) / 2;
+        let oy = BAR_H as i32 + ((c.height as i32 - BAR_H as i32 - 446).max(0)) / 2;
         c.set_origin(ox, oy);
         c.draw_arc_box(
             56,
@@ -110,11 +115,27 @@ fn delta_main() -> usize {
         desktop.present();
 
         loop {
-            if let Some((key, _)) = desktop.poll_key()
-                && matches!(key, KeyCode::Enter | KeyCode::Esc)
-            {
-                desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
-                return 0;
+            if let Some((key, ch)) = desktop.poll_key() {
+                if key == KeyCode::MenuAction {
+                    match ch {
+                        10 => {
+                            desktop.request_reboot();
+                            return 0;
+                        }
+                        11 => {
+                            desktop.request_shutdown();
+                            return 0;
+                        }
+                        _ => {
+                            desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
+                            return 0;
+                        }
+                    }
+                }
+                if matches!(key, KeyCode::Enter | KeyCode::Esc) {
+                    desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
+                    return 0;
+                }
             }
             libdelta_ui::sleep_ms(16);
         }

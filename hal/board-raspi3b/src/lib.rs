@@ -48,6 +48,14 @@ pub const VC_BUS_ALIAS_OFFSET: usize = 0xC000_0000;
 /// BCM2837 EMMC GPU interrupt number (`IRQ2` bit `30`).
 pub const EMMC_IRQ: u32 = 62;
 
+/// BCM2837 Power Management / Watchdog controller base (`0x3F10_0000`).
+pub const PM_BASE: usize = PERIPHERAL_BASE + 0x0010_0000;
+const PM_RSTC: usize = 0x1C;
+const PM_RSTS: usize = 0x20;
+const PM_WDOG: usize = 0x24;
+const PM_PASSWORD: u32 = 0x5A00_0000;
+const PM_RSTC_WRCFG_FULL_RESET: u32 = 0x0000_0020;
+
 /// Physical base of the RPi 3B / QEMU `raspi3b` firmware spin-table mailboxes (`0xD8 + 8 * core`).
 const SPIN_TABLE_BASE: usize = 0xD8;
 
@@ -123,6 +131,16 @@ impl Raspi3bBoard {
     /// Returns a lightweight system timer handle for IRQ re-arming.
     pub const fn timer_handle() -> timer::ArmGenericTimer {
         timer::ArmGenericTimer::new()
+    }
+
+    /// Triggers a hardware SoC reset via the BCM2837 PM watchdog.
+    pub fn reboot() -> ! {
+        bcm2837_reboot()
+    }
+
+    /// Signals RPi VideoCore firmware halt / power-down and parks the CPU.
+    pub fn shutdown() -> ! {
+        bcm2837_shutdown()
     }
 }
 
@@ -211,6 +229,14 @@ impl Board for Raspi3bBoard {
     fn halt(&self) -> ! {
         halt_forever()
     }
+
+    fn reboot(&self) -> ! {
+        bcm2837_reboot()
+    }
+
+    fn shutdown(&self) -> ! {
+        bcm2837_shutdown()
+    }
 }
 
 /// Shared BCM2837 firmware spin-table secondary-core wakeup usable across RPi 3B & Zero 2 W.
@@ -238,6 +264,28 @@ pub fn bcm2837_wake_secondary_core(core_id: usize, entry_phys: usize) -> Result<
     let _ = (mailbox_virt, entry_phys);
 
     Ok(())
+}
+
+/// Triggers a BCM2837 Power Management full system reset.
+pub fn bcm2837_reboot() -> ! {
+    // SAFETY: `PM_BASE` covers the BCM2837 Power Management controller within `PERIPHERAL_BASE`.
+    let pm = unsafe { mmio::MmioBlock::new(PM_BASE) };
+    let rsts = pm.read(PM_RSTS) & !0xFFFF_FAAA;
+    pm.write(PM_RSTS, PM_PASSWORD | rsts);
+    pm.write(PM_WDOG, PM_PASSWORD | 10);
+    pm.write(PM_RSTC, PM_PASSWORD | PM_RSTC_WRCFG_FULL_RESET);
+    halt_forever()
+}
+
+/// Signals Raspberry Pi firmware halt (`PM_RSTS` partition `0x555`) and halts the CPU.
+pub fn bcm2837_shutdown() -> ! {
+    // SAFETY: `PM_BASE` covers the BCM2837 Power Management controller within `PERIPHERAL_BASE`.
+    let pm = unsafe { mmio::MmioBlock::new(PM_BASE) };
+    let rsts = (pm.read(PM_RSTS) & !0xFFFF_FAAA) | 0x555;
+    pm.write(PM_RSTS, PM_PASSWORD | rsts);
+    pm.write(PM_WDOG, PM_PASSWORD | 10);
+    pm.write(PM_RSTC, PM_PASSWORD | PM_RSTC_WRCFG_FULL_RESET);
+    halt_forever()
 }
 
 /// Halts the calling CPU core in a low-power wait loop.
