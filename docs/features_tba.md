@@ -15,7 +15,7 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 | Etap | Nazwa | Status | Kluczowy cel |
 | :--- | :--- | :--- | :--- |
 | **TBA-0** | Naprawa klawiatury (`bug-no3`) & Myszka USB HID | Planowany (Priorytet HW) | Działająca klawiatura USB na fizycznym RPi 3B (`drv-kbd` / DWC2) + pełna obsługa myszki (kursor, klikanie, scroll, drag) |
-| **TBA-1** | Boot Logo, Wybór Rozdzielczości, Nowy Pulpit, Topbar, Dock & Mini-Launcher | Planowany | **Boot logo** podczas startu, **wybór rozdzielczości**, Pulpit (zegar+data), Topbar (menu po prawej, statusy po lewej, brak `CYBERDECK`), Dock LD róg (`3×3` + przypięte), okienkowy Launcher na środku, tryb 1 aplikacji fullscreen, blur i animacje |
+| **TBA-1** | Boot Logo, Wybór Rozdzielczości, Nowy Pulpit, Topbar, Dock & Mini-Launcher | Wdrożony *(czeka na test QEMU/HW)* | **Boot logo** podczas startu, **wybór rozdzielczości**, Pulpit (zegar+data), Topbar (menu po prawej, statusy po lewej, brak `CYBERDECK`), Dock LD róg (`3×3` + przypięte), okienkowy Launcher na środku, tryb 1 aplikacji fullscreen, blur, animacje i kolorowe ikony z głębią |
 | **TBA-2** | DWM & Renderowanie GPU (`V3D`) | Planowany | Desktop Window Manager (`dwm`) z akceleracją sprzętową VideoCore IV (`drv-v3d`), sprzętowym blurem, kursorem, kompozycją i animacjami 60 FPS (z fallbackiem CPU pod QEMU) |
 | **TBA-3** | Framework **Neutron** (z **CSS-podobnym** stylowaniem UI) | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (`libneutron.dylib`), w tym projektowanie wyglądu zbliżone do stron WWW (**CSS** layout/kolory/blur/animacje) |
 | **TBA-4** | System Multiuser (`root` & Użytkownicy) + **Ekran logowania** | Planowany | Konta `root` (`UID 0`) i użytkowników (`UID >= 1000`), pełny graficzny **ekran logowania** po Boot Logo, izolacja `/user/home/<user>` i uprawnień `Process`/`IPC`/`DeltaFS` |
@@ -47,7 +47,7 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
 
 ---
 
-### TBA-1 — Boot Logo, Wybór Rozdzielczości, Nowy Pulpit, Topbar, Dock & Mini-Launcher *(Planowany)*
+### TBA-1 — Boot Logo, Wybór Rozdzielczości, Nowy Pulpit, Topbar, Dock & Mini-Launcher *(Wdrożony — czeka na test QEMU/HW)*
 Odświeżenie startu systemu, elastyczności wyświetlania oraz przeprojektowanie powłoki graficznej (`apps/compositor`, `apps/launcher`, `drivers/drv-fb`, `userland/libdelta-ui`) na nowoczesny, czysty interfejs z efektem **frosted blur** i płynnymi **animacjami**:
 
 - **Boot Logo (ekran startowy):**

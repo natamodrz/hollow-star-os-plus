@@ -9,7 +9,7 @@ use crate::proc;
 use crate::sync::IrqSpinLock;
 
 const MAX_SHM_REGIONS: usize = 24;
-const MAX_SHM_PAGES: usize = 320; // up to 1.25 MiB per shared buffer (covers 640x480x4 FB)
+const MAX_SHM_PAGES: usize = 2048; // up to 8 MiB per shared buffer (covers up to 1920x1080x4 FB)
 const MAX_SHM_PEERS: usize = 8;
 
 #[derive(Clone, Copy)]

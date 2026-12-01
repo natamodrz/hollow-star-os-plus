@@ -3,9 +3,9 @@
 use crate::delta_abi::{
     DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, MSG_DESKTOP_CONNECT,
     MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT,
-    MSG_DESKTOP_REFRESH_CFG, SVC_DESKTOP, pack_msg, unpack_msg,
+    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MODE, SVC_DESKTOP, pack_msg, unpack_msg,
 };
-use crate::gfx::{APP_H, APP_W, Canvas};
+use crate::gfx::{Canvas, FB_H, FB_W};
 
 pub struct DesktopClient {
     port_cap: usize,
@@ -15,11 +15,36 @@ pub struct DesktopClient {
 }
 
 impl DesktopClient {
-    /// Connects to `svc.desktop`, allocates a `640x452` app surface `Shm` granted to the
-    /// compositor, and retrieves the launch argument passed to this process.
+    /// Connects to `svc.desktop`, queries the active fullscreen surface geometry,
+    /// allocates a `width * height * 4` `Shm` canvas, and retrieves the launch argument.
     pub fn connect() -> Result<Self, isize> {
         let port_cap = libdelta::wait_for_service(SVC_DESKTOP);
-        let shm_bytes = APP_W * APP_H * 4;
+        let (shm_id, canvas, launch_arg) = Self::attach_surface(port_cap)?;
+        Ok(Self {
+            port_cap,
+            shm_id,
+            canvas,
+            launch_arg,
+        })
+    }
+
+    fn attach_surface(port_cap: usize) -> Result<(u64, Canvas, u64), isize> {
+        // Probe active resolution first (`shm_id == 0` returns current compositor `(width, height, arg)`).
+        let probe_req = pack_msg(MSG_DESKTOP_CONNECT, &DesktopPacket::empty());
+        let mut probe_reply = IpcMessage::new(0);
+        let (w, h, launch_arg) = if libdelta::port_call(port_cap, &probe_req, &mut probe_reply)
+            .is_ok()
+            && probe_reply.tag == MSG_DESKTOP_ACK
+            && let Some(p) = unpack_msg::<DesktopPacket>(&probe_reply)
+            && p.width > 0
+            && p.height > 0
+        {
+            (p.width as usize, p.height as usize, p.arg)
+        } else {
+            (FB_W, FB_H, 0)
+        };
+
+        let shm_bytes = w * h * 4;
         let (shm_id, shm_va) = libdelta::shm_create(shm_bytes)?;
         if let Err(e) = libdelta::shm_allow_port(shm_id, port_cap) {
             let _ = libdelta::shm_unmap(shm_id);
@@ -28,8 +53,8 @@ impl DesktopClient {
 
         let mut req_pkt = DesktopPacket::empty();
         req_pkt.shm_id = shm_id;
-        req_pkt.width = APP_W as u32;
-        req_pkt.height = APP_H as u32;
+        req_pkt.width = w as u32;
+        req_pkt.height = h as u32;
 
         let req = pack_msg(MSG_DESKTOP_CONNECT, &req_pkt);
         let mut reply = IpcMessage::new(0);
@@ -50,17 +75,35 @@ impl DesktopClient {
             return Err(pkt.status as isize);
         }
 
-        // SAFETY: `shm_va` maps `APP_W * APP_H * 4` bytes of writable client-owned `Shm`.
-        let canvas = unsafe { Canvas::from_shm(shm_va, APP_W, APP_H) };
-        Ok(Self {
-            port_cap,
-            shm_id,
-            canvas,
-            launch_arg: pkt.arg,
-        })
+        // SAFETY: `shm_va` maps `w * h * 4` bytes of writable client-owned `Shm`.
+        let canvas = unsafe { Canvas::from_shm(shm_va, w, h) };
+        Ok((shm_id, canvas, launch_arg.max(pkt.arg)))
     }
 
-    /// Tells the compositor to composite the current app surface under the status bar and present.
+    /// Requests a live display resolution change and reallocates this app's surface `Shm`.
+    pub fn set_resolution(&mut self, width: u32, height: u32) -> Result<(), isize> {
+        let mut pkt = DesktopPacket::empty();
+        pkt.width = width;
+        pkt.height = height;
+        let req = pack_msg(MSG_DESKTOP_SET_MODE, &pkt);
+        let mut reply = IpcMessage::new(0);
+        libdelta::port_call(self.port_cap, &req, &mut reply)?;
+        if reply.tag != MSG_DESKTOP_ACK {
+            return Err(-5);
+        }
+        if let Some(rep) = unpack_msg::<DesktopPacket>(&reply)
+            && rep.status < 0
+        {
+            return Err(rep.status as isize);
+        }
+        let _ = libdelta::shm_unmap(self.shm_id);
+        let (new_id, new_canvas, _) = Self::attach_surface(self.port_cap)?;
+        self.shm_id = new_id;
+        self.canvas = new_canvas;
+        Ok(())
+    }
+
+    /// Tells the compositor to present the current fullscreen app surface.
     pub fn present(&self) {
         let mut pkt = DesktopPacket::empty();
         pkt.shm_id = self.shm_id;
@@ -69,7 +112,7 @@ impl DesktopClient {
         let _ = libdelta::port_call(self.port_cap, &req, &mut reply);
     }
 
-    /// Polls one unified keyboard event (USB HID `svc.kbd` + `svc.uart`) from the compositor.
+    /// Polls one unified keyboard event (`svc.kbd`) from the compositor.
     pub fn poll_key(&self) -> Option<(KeyCode, u8)> {
         let req = pack_msg(MSG_DESKTOP_POLL_KEY, &DesktopPacket::empty());
         let mut reply = IpcMessage::new(0);
@@ -103,7 +146,7 @@ impl DesktopClient {
         let _ = libdelta::port_call(self.port_cap, &req, &mut reply);
     }
 
-    /// Asks the compositor to terminate the graphical session cleanly and return to the UART shell.
+    /// Asks the compositor to reset cleanly to the Desktop (`Launcher.hsapp`).
     pub fn request_exit_to_shell(&self) {
         let req = pack_msg(MSG_DESKTOP_EXIT_TO_SHELL, &DesktopPacket::empty());
         let mut reply = IpcMessage::new(0);

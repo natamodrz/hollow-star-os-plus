@@ -4,13 +4,15 @@
 //! frosted blur, and Calibri/Monospace fonts.
 
 use crate::calibri::{FONT_HEIGHT, MONO_WIDTH, glyph_calibri, glyph_mono, measure_calibri};
-use crate::fx::{ArcSharpStyle, Rect, blur_tinted_panel, lerp_color, point_in_arc_sharp};
+use crate::fx::{
+    ArcSharpStyle, Rect, blur_rounded_panel, blur_tinted_panel, lerp_color, point_in_arc_sharp,
+};
 
 pub const FB_W: usize = 640;
 pub const FB_H: usize = 480;
-pub const BAR_H: usize = 28;
+pub const BAR_H: usize = 30;
 pub const APP_W: usize = 640;
-pub const APP_H: usize = FB_H - BAR_H;
+pub const APP_H: usize = FB_H;
 
 /// Lightened deep-slate canvas background (`#131926`).
 pub const BG: u32 = 0x0013_1926;
@@ -46,6 +48,8 @@ pub struct Canvas {
     buf: &'static mut [u32],
     pub width: usize,
     pub height: usize,
+    ox: i32,
+    oy: i32,
 }
 
 impl Canvas {
@@ -56,7 +60,23 @@ impl Canvas {
     pub unsafe fn from_shm(shm_va: usize, width: usize, height: usize) -> Self {
         // SAFETY: Caller guarantees exclusive mapped `Shm` pixel memory of size `width * height`.
         let buf = unsafe { core::slice::from_raw_parts_mut(shm_va as *mut u32, width * height) };
-        Self { buf, width, height }
+        Self {
+            buf,
+            width,
+            height,
+            ox: 0,
+            oy: 0,
+        }
+    }
+
+    /// Sets drawing coordinate origin offset `(ox, oy)` for centering fixed-layout apps inside higher resolutions.
+    pub fn set_origin(&mut self, ox: i32, oy: i32) {
+        self.ox = ox;
+        self.oy = oy;
+    }
+
+    pub fn origin(&self) -> (i32, i32) {
+        (self.ox, self.oy)
     }
 
     pub fn pixels(&self) -> &[u32] {
@@ -73,16 +93,44 @@ impl Canvas {
 
     #[inline]
     pub fn put_px(&mut self, x: i32, y: i32, color: u32) {
-        if x >= 0 && y >= 0 && (x as usize) < self.width && (y as usize) < self.height {
-            self.buf[(y as usize) * self.width + (x as usize)] = color;
+        let gx = x + self.ox;
+        let gy = y + self.oy;
+        if gx >= 0 && gy >= 0 && (gx as usize) < self.width && (gy as usize) < self.height {
+            self.buf[(gy as usize) * self.width + (gx as usize)] = color;
+        }
+    }
+
+    #[inline]
+    pub fn put_px_alpha(&mut self, x: i32, y: i32, color: u32, alpha: u8) {
+        let gx = x + self.ox;
+        let gy = y + self.oy;
+        if gx >= 0 && gy >= 0 && (gx as usize) < self.width && (gy as usize) < self.height {
+            let idx = (gy as usize) * self.width + (gx as usize);
+            self.buf[idx] = lerp_color(self.buf[idx], color, alpha);
+        }
+    }
+
+    pub fn fill_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, alpha: u8) {
+        let x0 = (x + self.ox).max(0) as usize;
+        let y0 = (y + self.oy).max(0) as usize;
+        let x1 = (x + self.ox + w).min(self.width as i32).max(0) as usize;
+        let y1 = (y + self.oy + h).min(self.height as i32).max(0) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for py in y0..y1 {
+            let row = py * self.width;
+            for px_mut in &mut self.buf[row + x0..row + x1] {
+                *px_mut = lerp_color(*px_mut, color, alpha);
+            }
         }
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
-        let x0 = x.max(0) as usize;
-        let y0 = y.max(0) as usize;
-        let x1 = (x + w).min(self.width as i32).max(0) as usize;
-        let y1 = (y + h).min(self.height as i32).max(0) as usize;
+        let x0 = (x + self.ox).max(0) as usize;
+        let y0 = (y + self.oy).max(0) as usize;
+        let x1 = (x + self.ox + w).min(self.width as i32).max(0) as usize;
+        let y1 = (y + self.oy + h).min(self.height as i32).max(0) as usize;
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -119,14 +167,16 @@ impl Canvas {
         if w <= 0 || h <= 0 {
             return;
         }
+        let ox = self.ox;
+        let oy = self.oy;
         let max_sum = (w + h).max(1);
         for ly in 0..h {
-            let py = y + ly;
+            let py = y + oy + ly;
             if py < 0 || py >= self.height as i32 {
                 continue;
             }
             for lx in 0..w {
-                let px = x + lx;
+                let px = x + ox + lx;
                 if px < 0 || px >= self.width as i32 {
                     continue;
                 }
@@ -179,6 +229,78 @@ impl Canvas {
         }
     }
 
+    /// Draws a vertical linear gradient box between `c0` (top) and `c1` (bottom).
+    pub fn fill_gradient_v(&mut self, x: i32, y: i32, w: i32, h: i32, c0: u32, c1: u32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let denom = (h - 1).max(1);
+        for ly in 0..h {
+            let t = ((ly * 255) / denom).clamp(0, 255) as u8;
+            let col = lerp_color(c0, c1, t);
+            self.fill_rect(x, y + ly, w, 1, col);
+        }
+    }
+
+    /// Draws a rounded card/tile filled with a vertical lighting gradient + crisp bevel border.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_shaded_box(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        style: ArcSharpStyle,
+        fill_top: u32,
+        fill_bot: u32,
+        border_a: u32,
+        border_b: u32,
+    ) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let ox = self.ox;
+        let oy = self.oy;
+        let denom_y = (h - 1).max(1);
+        let max_sum = (w + h).max(1);
+        for ly in 0..h {
+            let py = y + oy + ly;
+            if py < 0 || py >= self.height as i32 {
+                continue;
+            }
+            let ty = ((ly * 255) / denom_y).clamp(0, 255) as u8;
+            let base_fill = lerp_color(fill_top, fill_bot, ty);
+            let row_fill = if ly == 1 {
+                lerp_color(base_fill, 0x00FF_FFFF, 36)
+            } else {
+                base_fill
+            };
+            for lx in 0..w {
+                let px = x + ox + lx;
+                if px < 0 || px >= self.width as i32 {
+                    continue;
+                }
+                if point_in_arc_sharp(lx, ly, w, h, style) {
+                    let is_edge = !point_in_arc_sharp(lx - 1, ly, w, h, style)
+                        || !point_in_arc_sharp(lx + 1, ly, w, h, style)
+                        || !point_in_arc_sharp(lx, ly - 1, w, h, style)
+                        || !point_in_arc_sharp(lx, ly + 1, w, h, style);
+                    let col = if is_edge {
+                        if border_a == border_b {
+                            border_a
+                        } else {
+                            let t = (((lx + ly) * 255) / max_sum).clamp(0, 255) as u8;
+                            lerp_color(border_a, border_b, t)
+                        }
+                    } else {
+                        row_fill
+                    };
+                    self.buf[(py as usize) * self.width + (px as usize)] = col;
+                }
+            }
+        }
+    }
+
     /// Applies frosted glass blur tinted with `tint` over `rect`.
     pub fn blur_tinted(
         &mut self,
@@ -188,14 +310,44 @@ impl Canvas {
         alpha: u8,
         scratch: &mut [u32],
     ) {
+        let shifted = Rect::new(rect.x + self.ox, rect.y + self.oy, rect.w, rect.h);
         blur_tinted_panel(
             self.buf,
             self.width,
             self.height,
-            rect,
+            shifted,
             radius,
             tint,
             alpha,
+            scratch,
+        );
+    }
+
+    /// Applies drop shadow + rounded frosted glass blur + gradient border over `rect`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_frosted_box(
+        &mut self,
+        rect: Rect,
+        style: ArcSharpStyle,
+        radius: usize,
+        tint: u32,
+        alpha: u8,
+        border_a: u32,
+        border_b: u32,
+        scratch: &mut [u32],
+    ) {
+        let shifted = Rect::new(rect.x + self.ox, rect.y + self.oy, rect.w, rect.h);
+        blur_rounded_panel(
+            self.buf,
+            self.width,
+            self.height,
+            shifted,
+            style,
+            radius,
+            tint,
+            alpha,
+            border_a,
+            border_b,
             scratch,
         );
     }

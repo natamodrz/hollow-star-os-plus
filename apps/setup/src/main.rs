@@ -73,25 +73,57 @@ fn delta_main() -> usize {
                 _ => {}
             },
             1 => match key {
-                KeyCode::Up | KeyCode::Down | KeyCode::Tab => {
-                    time_field = 1 - time_field;
+                KeyCode::Up => {
+                    time_field = (time_field + 4) % 5;
+                    dirty = true;
+                }
+                KeyCode::Down | KeyCode::Tab => {
+                    time_field = (time_field + 1) % 5;
                     dirty = true;
                 }
                 KeyCode::Left => {
-                    if time_field == 0 {
-                        cfg.clock_hh = (cfg.clock_hh + 23) % 24;
-                    } else {
-                        cfg.clock_mm = (cfg.clock_mm + 55) % 60;
+                    match time_field {
+                        0 => cfg.clock_hh = (cfg.clock_hh + 23) % 24,
+                        1 => cfg.clock_mm = (cfg.clock_mm + 55) % 60,
+                        2 => {
+                            cfg.date_day = if cfg.date_day <= 1 {
+                                31
+                            } else {
+                                cfg.date_day - 1
+                            }
+                        }
+                        3 => {
+                            cfg.date_month = if cfg.date_month <= 1 {
+                                12
+                            } else {
+                                cfg.date_month - 1
+                            }
+                        }
+                        _ => {
+                            cfg.date_year = if cfg.date_year <= 2024 {
+                                2035
+                            } else {
+                                cfg.date_year - 1
+                            }
+                        }
                     }
                     cfg.save_to_vfs(vfs);
                     desktop.notify_config_updated();
                     dirty = true;
                 }
                 KeyCode::Right => {
-                    if time_field == 0 {
-                        cfg.clock_hh = (cfg.clock_hh + 1) % 24;
-                    } else {
-                        cfg.clock_mm = (cfg.clock_mm + 5) % 60;
+                    match time_field {
+                        0 => cfg.clock_hh = (cfg.clock_hh + 1) % 24,
+                        1 => cfg.clock_mm = (cfg.clock_mm + 5) % 60,
+                        2 => cfg.date_day = (cfg.date_day % 31) + 1,
+                        3 => cfg.date_month = (cfg.date_month % 12) + 1,
+                        _ => {
+                            cfg.date_year = if cfg.date_year >= 2035 {
+                                2024
+                            } else {
+                                cfg.date_year + 1
+                            }
+                        }
                     }
                     cfg.save_to_vfs(vfs);
                     desktop.notify_config_updated();
@@ -134,7 +166,11 @@ fn render_setup(
 ) {
     let lang = cfg.lang;
     let c = &mut desktop.canvas;
+    c.set_origin(0, 0);
     c.clear(BG);
+    let ox = ((c.width as i32) - 640) / 2;
+    let oy = ((c.height as i32) - 452) / 2;
+    c.set_origin(ox, oy);
 
     // Outer setup card
     c.draw_arc_box(
@@ -282,6 +318,73 @@ fn render_setup(
                 3,
             );
             c.draw_text_centered(425, 246, tr(lang, "Minutes", "Minuty"), MUTED, 1);
+
+            // Date boxes (DD - MM - YYYY) right below clock
+            c.draw_box(
+                130,
+                286,
+                104,
+                56,
+                BG,
+                if time_field == 2 { ACCENT } else { BORDER },
+            );
+            c.draw_box(
+                258,
+                286,
+                104,
+                56,
+                BG,
+                if time_field == 3 { ACCENT } else { BORDER },
+            );
+            c.draw_box(
+                386,
+                286,
+                124,
+                56,
+                BG,
+                if time_field == 4 { ACCENT } else { BORDER },
+            );
+
+            let mut db = [0u8; 8];
+            let mut dw = BufWriter::new(&mut db);
+            dw.u32_pad2(u32::from(cfg.date_day));
+            c.draw_text_centered(
+                182,
+                302,
+                dw.as_str(),
+                if time_field == 2 { ACCENT } else { TEXT },
+                2,
+            );
+
+            let mut mob = [0u8; 8];
+            let mut mow = BufWriter::new(&mut mob);
+            mow.u32_pad2(u32::from(cfg.date_month));
+            c.draw_text_centered(
+                310,
+                302,
+                mow.as_str(),
+                if time_field == 3 { ACCENT } else { TEXT },
+                2,
+            );
+
+            let mut yb = [0u8; 8];
+            let mut yw = BufWriter::new(&mut yb);
+            yw.u32(u32::from(cfg.date_year));
+            c.draw_text_centered(
+                448,
+                302,
+                yw.as_str(),
+                if time_field == 4 { ACCENT } else { TEXT },
+                2,
+            );
+
+            c.draw_text_centered(
+                320,
+                352,
+                tr(lang, "Date (DD - MM - YYYY)", "Data (DD - MM - RRRR)"),
+                MUTED,
+                1,
+            );
 
             c.draw_text(
                 46,

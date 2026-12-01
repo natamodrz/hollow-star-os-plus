@@ -8,13 +8,17 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 
 use libdelta::delta_abi::{
-    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_PRESENT, SVC_FB, errno, pack_msg,
-    unpack_msg,
+    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_MODE, SVC_FB,
+    errno, pack_msg, unpack_msg,
 };
 
 const FB_WIDTH: u32 = 640;
 const FB_HEIGHT: u32 = 480;
 const FB_BPP: u32 = 32;
+const MAX_FB_SHM_BYTES: usize = 8 * 1024 * 1024;
+
+const SUPPORTED_MODES: [(u32, u32); 5] =
+    [(640, 480), (800, 480), (800, 600), (1024, 600), (1280, 720)];
 
 const MBOX_READ: usize = 0x00;
 const MBOX_STATUS: usize = 0x18;
@@ -109,7 +113,7 @@ impl MailboxFb {
         false
     }
 
-    fn init_framebuffer(&mut self) {
+    fn init_framebuffer(&mut self, req_w: u32, req_h: u32) -> bool {
         let dma = self.dma_va as *mut u32;
         let mut idx = 2usize;
         let put = |pos: &mut usize, v: u32| {
@@ -123,14 +127,14 @@ impl MailboxFb {
         put(&mut idx, TAG_SET_PHYS_WH);
         put(&mut idx, 8);
         put(&mut idx, 8);
-        put(&mut idx, FB_WIDTH);
-        put(&mut idx, FB_HEIGHT);
+        put(&mut idx, req_w);
+        put(&mut idx, req_h);
         // Set Virt WH
         put(&mut idx, TAG_SET_VIRT_WH);
         put(&mut idx, 8);
         put(&mut idx, 8);
-        put(&mut idx, FB_WIDTH);
-        put(&mut idx, FB_HEIGHT);
+        put(&mut idx, req_w);
+        put(&mut idx, req_h);
         // Set Virtual Offset (0, 0) for clean scanout origin
         put(&mut idx, TAG_SET_VIRTUAL_OFFSET);
         put(&mut idx, 8);
@@ -164,7 +168,7 @@ impl MailboxFb {
         put(&mut idx, 0);
 
         if !self.call_property(idx) {
-            return;
+            return false;
         }
 
         // SAFETY: Reading back VideoCore Mailbox response fields from our 4 KiB DMA page.
@@ -177,13 +181,43 @@ impl MailboxFb {
         };
         let fb_pa = (bus_addr & 0x3FFF_FFFF) as usize;
         if fb_pa == 0 || fb_size == 0 || pitch == 0 {
-            return;
+            return false;
         }
         if let Ok(va) = libdelta::map_fb_phys(fb_pa, fb_size as usize) {
             self.fb_va = va;
+            self.width = req_w;
+            self.height = req_h;
             self.pitch = pitch;
             self.fb_bytes = fb_size as usize;
             self.hw_active = true;
+            return true;
+        }
+        false
+    }
+
+    fn set_mode(&mut self, req_w: u32, req_h: u32) -> i32 {
+        if !SUPPORTED_MODES.contains(&(req_w, req_h)) {
+            return errno::EINVAL as i32;
+        }
+        let needed = (req_w as usize) * (req_h as usize) * 4;
+        if needed == 0 || needed > MAX_FB_SHM_BYTES {
+            return errno::EINVAL as i32;
+        }
+        if req_w == self.width && req_h == self.height {
+            return 0;
+        }
+        if self.hw_active {
+            if self.init_framebuffer(req_w, req_h) {
+                0
+            } else {
+                errno::EIO as i32
+            }
+        } else {
+            self.width = req_w;
+            self.height = req_h;
+            self.pitch = req_w * 4;
+            self.fb_bytes = needed;
+            0
         }
     }
 
@@ -295,7 +329,7 @@ fn delta_main() -> usize {
         cached_shm_va: 0,
         cached_shm_size: 0,
     };
-    fb.init_framebuffer();
+    let _ = fb.init_framebuffer(FB_WIDTH, FB_HEIGHT);
     fb.init_usb_power();
 
     let Ok(port) = libdelta::port_create(16) else {
@@ -345,6 +379,15 @@ fn delta_main() -> usize {
             }
             MSG_FB_PRESENT => {
                 pkt.status = fb.present_shm(pkt.shm_id, pkt.brightness);
+            }
+            MSG_FB_SET_MODE => {
+                pkt.status = fb.set_mode(pkt.width, pkt.height);
+                pkt.width = fb.width;
+                pkt.height = fb.height;
+                pkt.pitch = fb.pitch;
+                pkt.bpp = FB_BPP;
+                pkt.shm_bytes = fb.width * fb.height * 4;
+                pkt.hw_active = u8::from(fb.hw_active);
             }
             _ => pkt.status = errno::ENOSYS as i32,
         }

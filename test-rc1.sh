@@ -115,14 +115,16 @@ def send_usb_key(qcode: str, delay: float = 0.2):
 
 time.sleep(2.2)
 
-# 1. Advance Setup.hsapp (3 steps) via REAL USB HID key events -> Launcher.hsapp
+# 1. Advance Setup.hsapp (3 steps) via REAL USB HID key events -> Desktop (Launcher.hsapp)
 for _ in range(3):
     send_usb_key("ret", 0.45)
 
+# Press Enter on the 3x3 Dock icon to reveal centered Mini-Launcher window with frosted blur
+send_usb_key("ret", 0.45)
 qmp_cmd({"execute": "screendump", "arguments": {"filename": str(ppm_launcher)}})
 time.sleep(0.25)
 
-# 2. Launch Terminal.hsapp (focused tile 0) via USB Enter, test df, dkexstat, dylibs, uname
+# 2. Launch Terminal.hsapp (slot 0 in Mini-Launcher) via USB Enter (fullscreen, no Topbar/Dock)
 send_usb_key("ret", 0.65)
 for cmd_str in ("df", "dkexstat", "dylibs", "uname"):
     for ch in cmd_str:

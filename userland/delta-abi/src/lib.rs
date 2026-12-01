@@ -47,6 +47,7 @@ pub const MSG_VFS_ACK: u64 = 0x3FF;
 /// Display server IPC opcodes (`svc.fb`).
 pub const MSG_FB_GET_INFO: u64 = 0x401;
 pub const MSG_FB_PRESENT: u64 = 0x402;
+pub const MSG_FB_SET_MODE: u64 = 0x403;
 pub const MSG_FB_ACK: u64 = 0x4FF;
 
 /// Audio server IPC opcodes (`svc.audio`).
@@ -69,6 +70,7 @@ pub const MSG_DESKTOP_POLL_KEY: u64 = 0x703;
 pub const MSG_DESKTOP_LAUNCH: u64 = 0x704;
 pub const MSG_DESKTOP_EXIT_TO_SHELL: u64 = 0x705;
 pub const MSG_DESKTOP_REFRESH_CFG: u64 = 0x706;
+pub const MSG_DESKTOP_SET_MODE: u64 = 0x707;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
 
 /// Maximum inline payload size inside [`IpcMessage`].

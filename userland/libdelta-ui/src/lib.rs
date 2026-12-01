@@ -13,10 +13,18 @@ pub mod i18n;
 pub mod icons;
 
 pub use client::DesktopClient;
-pub use fx::{ArcSharpStyle, CornerStyle, Rect, ease_in_out_quad, ease_out_cubic, lerp_color};
+pub use fx::{
+    ArcSharpStyle, CornerStyle, Rect, blur_rounded_panel, draw_soft_shadow, ease_in_out_quad,
+    ease_out_cubic, lerp_color,
+};
 pub use gfx::{APP_H, APP_W, BAR_H, Canvas, FB_H, FB_W};
-pub use i18n::{BufWriter, Lang, OsConfig, tr, wireless_enabled};
-pub use icons::{IconKind, draw_icon_2x};
+pub use i18n::{
+    BufWriter, DEFAULT_PINNED_MASK, DISPLAY_MODES, Lang, OsConfig, tr, wireless_enabled,
+};
+pub use icons::{
+    IconKind, draw_battery_icon, draw_bluetooth_icon, draw_icon_2x, draw_launcher_grid_icon,
+    draw_network_icon, draw_rich_icon,
+};
 
 /// Sleeps for at least `ms` real milliseconds using 1 ms kernel timer ticks while yielding CPU.
 pub fn sleep_ms(ms: u64) {

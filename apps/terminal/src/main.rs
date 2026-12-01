@@ -15,7 +15,6 @@ use libdelta_ui::gfx::{
 use libdelta_ui::{ArcSharpStyle, BufWriter, DesktopClient, OsConfig, tr};
 
 const MAX_COLS: usize = 74;
-const VIEW_ROWS: usize = 20;
 const SCROLL_LINES: usize = 48;
 const HIST_LEN: usize = 8;
 
@@ -479,13 +478,16 @@ fn exec_term_cmd<'a>(
 fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal) {
     let lang = cfg.lang;
     let c = &mut desktop.canvas;
+    let w = c.width as i32;
+    let h = c.height as i32;
+    c.set_origin(0, 0);
     c.clear(BG);
 
     // Header chrome (Calibri proportional font)
     c.draw_arc_box(
         12,
-        8,
-        (APP_W - 24) as i32,
+        10,
+        w - 24,
         34,
         ArcSharpStyle::cyberdeck_card(),
         PANEL,
@@ -494,7 +496,7 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
     );
     c.draw_text(
         24,
-        18,
+        20,
         tr(
             lang,
             "Terminal Emulator (Monospace 8x14)",
@@ -503,27 +505,29 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
         ACCENT_YELLOW,
     );
     c.draw_text_right(
-        (APP_W - 24) as i32,
-        18,
-        tr(lang, "[Esc / exit] Launcher", "[Esc / exit] Launcher"),
+        w - 24,
+        20,
+        tr(lang, "[Esc / exit] Desktop", "[Esc / exit] Pulpit"),
         MUTED,
     );
 
-    // Console body (sharp-cornered inner terminal frame matching #131926 theme)
+    // Console body adapts dynamically to full active display resolution.
+    let body_h = (h - 90).max(160);
     c.draw_arc_box(
         12,
-        48,
-        (APP_W - 24) as i32,
-        368,
+        52,
+        w - 24,
+        body_h,
         ArcSharpStyle::sharp(),
         0x000F_1420,
         BORDER,
         BORDER,
     );
 
-    let visible = term.count.min(VIEW_ROWS);
-    let skip = term.count.saturating_sub(VIEW_ROWS);
-    let mut y = 58;
+    let max_rows = (((body_h - 46) / 17) as usize).clamp(8, SCROLL_LINES);
+    let visible = term.count.min(max_rows);
+    let skip = term.count.saturating_sub(max_rows);
+    let mut y = 62;
     for i in 0..visible {
         let idx = (term.head + skip + i) % SCROLL_LINES;
         let ln = &term.lines[idx];
@@ -534,19 +538,26 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
     }
 
     // Active prompt line at bottom of terminal viewport
-    c.fill_rect(14, 386, (APP_W - 28) as i32, 24, PANEL_ALT);
-    c.draw_mono_text(22, 391, "delta> ", ACCENT_YELLOW);
+    let prompt_y = 52 + body_h - 30;
+    c.fill_rect(14, prompt_y, w - 28, 24, PANEL_ALT);
+    c.draw_mono_text(22, prompt_y + 5, "delta> ", ACCENT_YELLOW);
     let input_str = core::str::from_utf8(&term.input[..term.input_len]).unwrap_or("");
-    c.draw_mono_text(22 + 7 * MONO_WIDTH, 391, input_str, TEXT);
+    c.draw_mono_text(22 + 7 * MONO_WIDTH, prompt_y + 5, input_str, TEXT);
 
     if term.cursor_vis {
         let cur_x = 22 + (7 + term.input_len as i32) * MONO_WIDTH;
-        c.fill_rect(cur_x.min(610), 392, MONO_WIDTH - 1, 13, ACCENT_AMBER);
+        c.fill_rect(
+            cur_x.min(w - 28),
+            prompt_y + 6,
+            MONO_WIDTH - 1,
+            13,
+            ACCENT_AMBER,
+        );
     }
 
     c.draw_text(
         18,
-        426,
+        h - 26,
         tr(
             lang,
             "[Up/Down] History   [Ctrl+C] Clear line   [Enter] Execute   [F1] Help",
@@ -554,4 +565,5 @@ fn render_terminal(desktop: &mut DesktopClient, cfg: &OsConfig, term: &Terminal)
         ),
         MUTED,
     );
+    let _ = APP_W;
 }

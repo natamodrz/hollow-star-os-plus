@@ -20,7 +20,9 @@ use libdelta_ui::gfx::{
     ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL,
     PANEL_ALT, TEXT,
 };
-use libdelta_ui::{ArcSharpStyle, BufWriter, DesktopClient, Lang, OsConfig, tr, wireless_enabled};
+use libdelta_ui::{
+    ArcSharpStyle, BufWriter, DISPLAY_MODES, DesktopClient, Lang, OsConfig, tr, wireless_enabled,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AppMode {
@@ -452,22 +454,30 @@ fn delta_main() -> usize {
                     return 0;
                 }
                 KeyCode::Up => {
-                    app.settings_sel = (app.settings_sel + 3) % 4;
+                    app.settings_sel = (app.settings_sel + 4) % 5;
                     dirty = true;
                 }
                 KeyCode::Down | KeyCode::Tab => {
-                    app.settings_sel = (app.settings_sel + 1) % 4;
+                    app.settings_sel = (app.settings_sel + 1) % 5;
                     dirty = true;
                 }
                 KeyCode::Left => {
                     adjust_setting(&mut app.cfg, app.settings_sel, -1);
                     app.cfg.save_to_vfs(app.vfs);
+                    if app.settings_sel == 4 {
+                        let _ = desktop
+                            .set_resolution(u32::from(app.cfg.res_w), u32::from(app.cfg.res_h));
+                    }
                     desktop.notify_config_updated();
                     dirty = true;
                 }
                 KeyCode::Right | KeyCode::Enter => {
                     adjust_setting(&mut app.cfg, app.settings_sel, 1);
                     app.cfg.save_to_vfs(app.vfs);
+                    if app.settings_sel == 4 {
+                        let _ = desktop
+                            .set_resolution(u32::from(app.cfg.res_w), u32::from(app.cfg.res_h));
+                    }
                     desktop.notify_config_updated();
                     dirty = true;
                 }
@@ -499,16 +509,32 @@ fn adjust_setting(cfg: &mut OsConfig, sel: usize, delta: i32) {
         2 => {
             cfg.audio_route = 1 - cfg.audio_route;
         }
-        _ => {
+        3 => {
             let b = i32::from(cfg.brightness) + delta * 10;
             cfg.brightness = b.clamp(30, 100) as u8;
+        }
+        _ => {
+            let cur = DISPLAY_MODES
+                .iter()
+                .position(|&m| m == (cfg.res_w, cfg.res_h))
+                .unwrap_or(0) as i32;
+            let len = DISPLAY_MODES.len() as i32;
+            let next = (cur + delta).rem_euclid(len) as usize;
+            let (nw, nh) = DISPLAY_MODES[next];
+            cfg.res_w = nw;
+            cfg.res_h = nh;
         }
     }
 }
 
 fn render_app(c: &mut Canvas, app: &AppState) {
+    c.set_origin(0, 0);
+    c.clear(BG);
+    let ox = ((c.width as i32) - 640) / 2;
+    let oy = ((c.height as i32) - 452) / 2;
+    c.set_origin(ox, oy);
+
     if app.in_gameplay {
-        c.clear(BG);
         let hs = match app.game.active {
             GameId::Brick => app.cfg.high_score_brick,
             GameId::Tetris => app.cfg.high_score_tetris,
@@ -518,7 +544,6 @@ fn render_app(c: &mut Canvas, app: &AppState) {
         return;
     }
 
-    c.clear(BG);
     let lang = app.cfg.lang;
 
     match app.mode {
@@ -987,6 +1012,12 @@ fn render_settings(c: &mut Canvas, app: &AppState, lang: Lang) {
     bw.u32(u32::from(app.cfg.brightness));
     bw.str("%");
 
+    let mut res_s = [0u8; 20];
+    let mut rw = BufWriter::new(&mut res_s);
+    rw.u32(u32::from(app.cfg.res_w));
+    rw.str("x");
+    rw.u32(u32::from(app.cfg.res_h));
+
     let rows = [
         (
             tr(lang, "Language", "Język interfejsu"),
@@ -1006,22 +1037,26 @@ fn render_settings(c: &mut Canvas, app: &AppState, lang: Lang) {
             },
         ),
         (tr(lang, "Screen Brightness", "Jasność Ekranu"), bw.as_str()),
+        (
+            tr(lang, "Display Resolution", "Rozdzielczość ekranu"),
+            rw.as_str(),
+        ),
     ];
 
-    let mut y = 84;
+    let mut y = 76;
     for (idx, (label, val)) in rows.iter().enumerate() {
         let sel = idx == app.settings_sel;
         c.draw_box(
             36,
             y,
             (APP_W - 72) as i32,
-            62,
+            52,
             PANEL,
             if sel { ACCENT } else { BORDER },
         );
-        c.draw_text(56, y + 22, label, if sel { ACCENT } else { TEXT });
-        c.draw_text_right((APP_W - 56) as i32, y + 22, val, OK_GREEN);
-        y += 76;
+        c.draw_text(56, y + 17, label, if sel { ACCENT } else { TEXT });
+        c.draw_text_right((APP_W - 56) as i32, y + 17, val, OK_GREEN);
+        y += 62;
     }
 
     c.draw_text(

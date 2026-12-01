@@ -2,6 +2,13 @@
 
 use crate::delta_abi::SysCaps;
 
+/// Supported screen resolution presets shared across `drv-fb`, `compositor`, and `Settings`.
+pub const DISPLAY_MODES: [(u16, u16); 5] =
+    [(640, 480), (800, 480), (800, 600), (1024, 600), (1280, 720)];
+
+/// Default Dock pin bitmask: Terminal (`0`), Notes (`2`), Files (`3`), Media (`4`), Settings (`7`).
+pub const DEFAULT_PINNED_MASK: u32 = (1 << 0) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 7);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     En = 0,
@@ -14,6 +21,12 @@ pub struct OsConfig {
     pub lang: Lang,
     pub clock_hh: u8,
     pub clock_mm: u8,
+    pub date_day: u8,
+    pub date_month: u8,
+    pub date_year: u16,
+    pub res_w: u16,
+    pub res_h: u16,
+    pub pinned_mask: u32,
     pub volume: u8,
     pub brightness: u8,
     pub audio_route: u8,
@@ -29,6 +42,12 @@ impl OsConfig {
             lang: Lang::En,
             clock_hh: 12,
             clock_mm: 0,
+            date_day: 1,
+            date_month: 12,
+            date_year: 2026,
+            res_w: 640,
+            res_h: 480,
+            pinned_mask: DEFAULT_PINNED_MASK,
             volume: 80,
             brightness: 100,
             audio_route: 0,
@@ -39,7 +58,7 @@ impl OsConfig {
     }
 
     pub fn load_from_vfs(&mut self, vfs: usize) {
-        let mut buf = [0u8; 256];
+        let mut buf = [0u8; 384];
         let Ok(n) = libdelta::vfs_read_file(vfs, "/user/config/os.cfg", &mut buf) else {
             return;
         };
@@ -55,6 +74,12 @@ impl OsConfig {
                     }
                     "hh" => self.clock_hh = parse_u32(v.trim()).min(23) as u8,
                     "mm" => self.clock_mm = parse_u32(v.trim()).min(59) as u8,
+                    "dd" => self.date_day = parse_u32(v.trim()).clamp(1, 31) as u8,
+                    "mo" => self.date_month = parse_u32(v.trim()).clamp(1, 12) as u8,
+                    "yyyy" => self.date_year = parse_u32(v.trim()).clamp(2024, 2099) as u16,
+                    "res_w" => self.res_w = parse_u32(v.trim()).clamp(640, 1280) as u16,
+                    "res_h" => self.res_h = parse_u32(v.trim()).clamp(480, 720) as u16,
+                    "pins" => self.pinned_mask = parse_u32(v.trim()),
                     "vol" => self.volume = parse_u32(v.trim()).min(100) as u8,
                     "bright" => self.brightness = parse_u32(v.trim()).clamp(20, 100) as u8,
                     "route" => self.audio_route = parse_u32(v.trim()).min(1) as u8,
@@ -65,11 +90,15 @@ impl OsConfig {
                 }
             }
         }
+        if !DISPLAY_MODES.contains(&(self.res_w, self.res_h)) {
+            self.res_w = 640;
+            self.res_h = 480;
+        }
     }
 
     pub fn save_to_vfs(&self, vfs: usize) {
         let _ = libdelta::vfs_mkdir(vfs, "/user/config");
-        let mut buf = [0u8; 256];
+        let mut buf = [0u8; 384];
         let mut fmt = BufWriter::new(&mut buf);
         fmt.str("setup_done=");
         fmt.str(if self.setup_done { "1\n" } else { "0\n" });
@@ -83,6 +112,18 @@ impl OsConfig {
         fmt.u32(u32::from(self.clock_hh));
         fmt.str("\nmm=");
         fmt.u32(u32::from(self.clock_mm));
+        fmt.str("\ndd=");
+        fmt.u32(u32::from(self.date_day));
+        fmt.str("\nmo=");
+        fmt.u32(u32::from(self.date_month));
+        fmt.str("\nyyyy=");
+        fmt.u32(u32::from(self.date_year));
+        fmt.str("\nres_w=");
+        fmt.u32(u32::from(self.res_w));
+        fmt.str("\nres_h=");
+        fmt.u32(u32::from(self.res_h));
+        fmt.str("\npins=");
+        fmt.u32(self.pinned_mask);
         fmt.str("\nvol=");
         fmt.u32(u32::from(self.volume));
         fmt.str("\nbright=");

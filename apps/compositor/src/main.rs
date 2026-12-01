@@ -2,30 +2,28 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Hollow Star OS+ Modular Desktop Compositor (`/system/bin/compositor.elf`).
+//! Hollow Star OS+ Display Compositor (`/system/bin/compositor.elf`).
 //!
 //! Responsibilities (`svc.desktop`):
-//! - Owns `svc.fb` hardware framebuffer (`640x480` XRGB8888) and maps each focused `.hsapp`'s
-//!   `640x452` surface `Shm` under the persistent top Status Bar.
-//! - Draws the top Status Bar (5-point Hollow Star, `Calibri` font, live board info,
-//!   audio volume/route, SoC temperature, clock, and `[F1]` quick help toggle).
-//! - Reads hardware keyboard input via `svc.kbd` (USB HID Boot Keyboard).
-//! - Orchestrates session transitions (`Setup.hsapp` -> `Launcher.hsapp` <-> apps).
+//! - Displays the animated **Boot Logo** on startup before entering `Setup.hsapp` or Desktop (`Launcher.hsapp`).
+//! - Manages dynamic screen resolutions (`MSG_DESKTOP_SET_MODE` -> `svc.fb` `MSG_FB_SET_MODE`).
+//! - Runs strictly **1 active foreground `.hsapp` at a time**, presenting it **100% fullscreen**
+//!   without overlaying any Topbar or Dock when an application is active (while `Launcher.hsapp`
+//!   renders the Desktop, Topbar, bottom-left Dock, and centered mini-Launcher window).
+//! - Handles unified USB HID keyboard (`svc.kbd`) and global `[F1]` frosted Quick Help overlay.
 
 use libdelta_ui::delta_abi::{
     AudioPacket, DesktopPacket, FbPacket, IpcMessage, KbdPacket, KeyCode, MSG_AUDIO_PLAY_TONE,
     MSG_DESKTOP_ACK, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_FB_GET_INFO,
-    MSG_FB_PRESENT, MSG_KBD_ACK, MSG_KBD_READ, SVC_AUDIO, SVC_DESKTOP, SVC_FB, SVC_KBD, SVC_UART,
-    SVC_VFS, SysCaps, errno, pack_msg, unpack_msg,
+    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MODE,
+    MSG_FB_PRESENT, MSG_FB_SET_MODE, MSG_KBD_ACK, MSG_KBD_READ, SVC_AUDIO, SVC_DESKTOP, SVC_FB,
+    SVC_KBD, SVC_UART, SVC_VFS, errno, pack_msg, unpack_msg,
 };
 use libdelta_ui::gfx::{
-    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_H, APP_W, BAR_H, BG, CYAN, Canvas, FB_H, FB_W, MUTED,
-    OK_GREEN, PANEL, PANEL_ALT, TEXT,
+    ACCENT, ACCENT_AMBER, ACCENT_YELLOW, BG, BORDER, CYAN, Canvas, FB_H, FB_W, OK_GREEN, PANEL,
+    PANEL_ALT, TEXT,
 };
-use libdelta_ui::{
-    ArcSharpStyle, BufWriter, Lang, OsConfig, Rect, ease_out_cubic, sleep_ms, tr, wireless_enabled,
-};
+use libdelta_ui::{ArcSharpStyle, OsConfig, Rect, ease_out_cubic, sleep_ms, tr};
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -35,7 +33,20 @@ fn delta_main() -> usize {
     let audio = libdelta::wait_for_service(SVC_AUDIO);
     let _ = libdelta::wait_for_service(SVC_KBD);
 
-    let fb_bytes = FB_W * FB_H * 4;
+    let mut cfg = OsConfig::defaults();
+    cfg.load_from_vfs(vfs);
+
+    let (init_w, init_h) = if (cfg.res_w as usize, cfg.res_h as usize) != (FB_W, FB_H) {
+        if set_fb_mode(fb_port, u32::from(cfg.res_w), u32::from(cfg.res_h)) == 0 {
+            (usize::from(cfg.res_w), usize::from(cfg.res_h))
+        } else {
+            (FB_W, FB_H)
+        }
+    } else {
+        (FB_W, FB_H)
+    };
+
+    let fb_bytes = init_w * init_h * 4;
     let Ok((fb_shm_id, fb_va)) = libdelta::shm_create(fb_bytes) else {
         libdelta::print_via(uart, "[el0/compositor] Failed to allocate FB Shm\n");
         return 1;
@@ -53,18 +64,15 @@ fn delta_main() -> usize {
         return 3;
     }
 
-    // SAFETY: `fb_va` maps `FB_W * FB_H * 4` writable bytes owned by the compositor.
-    let mut fb_canvas = unsafe { Canvas::from_shm(fb_va, FB_W, FB_H) };
+    // SAFETY: `fb_va` maps `init_w * init_h * 4` writable bytes owned by the compositor.
+    let mut fb_canvas = unsafe { Canvas::from_shm(fb_va, init_w, init_h) };
     fb_canvas.clear(BG);
 
-    let caps = libdelta::sys_caps().unwrap_or_else(|_| SysCaps::empty());
     let blur_shm = libdelta::shm_create(fb_bytes).ok();
-    let mut comp = CompositorState::new(vfs, fb_port, fb_shm_id, audio, caps, blur_shm);
-    comp.cfg.load_from_vfs(vfs);
-    comp.temp_mc = query_soc_temp_mc(fb_port).unwrap_or(42_000);
+    let mut comp = CompositorState::new(fb_port, fb_shm_id, init_w, init_h, cfg, blur_shm);
 
     play_boot_chime(audio, comp.cfg.volume, comp.cfg.audio_route);
-    comp.present_splash(&mut fb_canvas, "Starting Hollow Star Cyberdeck...");
+    comp.animate_boot_logo(&mut fb_canvas);
 
     libdelta::print_via(
         uart,
@@ -81,8 +89,6 @@ fn delta_main() -> usize {
     let mut current_arg = 0u64;
 
     loop {
-        comp.present_splash(&mut fb_canvas, "Launching .hsapp...");
-
         let path_str = core::str::from_utf8(&current_exec[..current_len])
             .unwrap_or("/system/apps/Launcher.hsapp/exec");
         let Ok(child_pid) = libdelta::spawn_from_vfs("hsapp", path_str) else {
@@ -107,19 +113,22 @@ fn delta_main() -> usize {
             match msg.tag {
                 MSG_DESKTOP_CONNECT => {
                     let mut reply_pkt = DesktopPacket::empty();
+                    reply_pkt.width = comp.fb_w as u32;
+                    reply_pkt.height = comp.fb_h as u32;
+                    reply_pkt.arg = current_arg;
                     if let Some(req) = unpack_msg::<DesktopPacket>(&msg) {
-                        if let Some((old_id, _)) = child_shm.take() {
-                            let _ = libdelta::shm_unmap(old_id);
-                        }
-                        match libdelta::shm_map(req.shm_id) {
-                            Ok((va, size)) if size >= APP_W * APP_H * 4 => {
-                                child_shm = Some((req.shm_id, va));
-                                reply_pkt.width = APP_W as u32;
-                                reply_pkt.height = APP_H as u32;
-                                reply_pkt.arg = current_arg;
+                        if req.shm_id != 0 {
+                            if let Some((old_id, _)) = child_shm.take() {
+                                let _ = libdelta::shm_unmap(old_id);
                             }
-                            _ => {
-                                reply_pkt.status = errno::ENOMEM as i32;
+                            let needed = comp.fb_w * comp.fb_h * 4;
+                            match libdelta::shm_map(req.shm_id) {
+                                Ok((va, size)) if size >= needed => {
+                                    child_shm = Some((req.shm_id, va));
+                                }
+                                _ => {
+                                    reply_pkt.status = errno::ENOMEM as i32;
+                                }
                             }
                         }
                     } else {
@@ -139,7 +148,6 @@ fn delta_main() -> usize {
                     reply_pkt_fn(msg.reply_port, &DesktopPacket::empty());
                 }
                 MSG_DESKTOP_POLL_KEY => {
-                    comp.tick(&mut fb_canvas, child_shm);
                     let mut pkt = DesktopPacket::empty();
                     if let Some((kind, ch)) = comp.poll_unified_key(&mut fb_canvas, child_shm) {
                         pkt.key_kind = kind as u8;
@@ -151,6 +159,19 @@ fn delta_main() -> usize {
                     comp.cfg.load_from_vfs(vfs);
                     comp.composite_and_present(&mut fb_canvas, child_shm);
                     reply_pkt_fn(msg.reply_port, &DesktopPacket::empty());
+                }
+                MSG_DESKTOP_SET_MODE => {
+                    let mut rep = DesktopPacket::empty();
+                    if let Some(req) = unpack_msg::<DesktopPacket>(&msg) {
+                        let st =
+                            comp.switch_mode(&mut fb_canvas, &mut child_shm, req.width, req.height);
+                        rep.status = st;
+                    } else {
+                        rep.status = errno::EINVAL as i32;
+                    }
+                    rep.width = comp.fb_w as u32;
+                    rep.height = comp.fb_h as u32;
+                    reply_pkt_fn(msg.reply_port, &rep);
                 }
                 MSG_DESKTOP_LAUNCH => {
                     if let Some(req) = unpack_msg::<DesktopPacket>(&msg) {
@@ -187,71 +208,105 @@ fn delta_main() -> usize {
         current_arg = next_arg;
     }
 
-    if let Some((blur_id, _)) = blur_shm {
+    if let Some((blur_id, _)) = comp.blur_shm {
         let _ = libdelta::shm_unmap(blur_id);
     }
-    let _ = libdelta::shm_unmap(fb_shm_id);
+    let _ = libdelta::shm_unmap(comp.fb_shm_id);
     0
 }
 
 struct CompositorState {
-    _vfs: usize,
     fb_port: usize,
     fb_shm_id: u64,
-    _audio: usize,
+    fb_w: usize,
+    fb_h: usize,
     kbd_port: Option<usize>,
-    caps: SysCaps,
     blur_shm: Option<(u64, usize)>,
     cfg: OsConfig,
-    temp_mc: u32,
     help_open: bool,
     boot_banner_sent: bool,
-    last_clock_ms: u64,
-    last_temp_ms: u64,
 }
 
 impl CompositorState {
     fn new(
-        vfs: usize,
         fb_port: usize,
         fb_shm_id: u64,
-        audio: usize,
-        caps: SysCaps,
+        fb_w: usize,
+        fb_h: usize,
+        cfg: OsConfig,
         blur_shm: Option<(u64, usize)>,
     ) -> Self {
-        let now = libdelta::uptime_ms();
         Self {
-            _vfs: vfs,
             fb_port,
             fb_shm_id,
-            _audio: audio,
+            fb_w,
+            fb_h,
             kbd_port: libdelta::service_lookup(SVC_KBD).ok(),
-            caps,
             blur_shm,
-            cfg: OsConfig::defaults(),
-            temp_mc: 42_000,
+            cfg,
             help_open: false,
             boot_banner_sent: false,
-            last_clock_ms: now,
-            last_temp_ms: now,
         }
     }
 
     fn blur_scratch(&self) -> Option<&'static mut [u32]> {
         let (_, va) = self.blur_shm?;
-        // SAFETY: `blur_shm` was allocated with `FB_W * FB_H * 4` bytes, mapped into our
-        // address space, and only accessed transiently inside single-threaded compositor draws.
-        Some(unsafe { core::slice::from_raw_parts_mut(va as *mut u32, FB_W * FB_H) })
+        // SAFETY: `blur_shm` allocates `fb_w * fb_h * 4` bytes owned exclusively by compositor.
+        Some(unsafe { core::slice::from_raw_parts_mut(va as *mut u32, self.fb_w * self.fb_h) })
+    }
+
+    fn switch_mode(
+        &mut self,
+        fb_canvas: &mut Canvas,
+        child_shm: &mut Option<(u64, usize)>,
+        req_w: u32,
+        req_h: u32,
+    ) -> i32 {
+        let nw = req_w as usize;
+        let nh = req_h as usize;
+        if nw == self.fb_w && nh == self.fb_h {
+            return 0;
+        }
+        let st = set_fb_mode(self.fb_port, req_w, req_h);
+        if st != 0 {
+            return st;
+        }
+        let new_bytes = nw * nh * 4;
+        let Ok((new_shm_id, new_va)) = libdelta::shm_create(new_bytes) else {
+            return errno::ENOMEM as i32;
+        };
+        if libdelta::shm_allow_port(new_shm_id, self.fb_port).is_err() {
+            let _ = libdelta::shm_unmap(new_shm_id);
+            return errno::EPERM as i32;
+        }
+        if let Some((old_cid, _)) = child_shm.take() {
+            let _ = libdelta::shm_unmap(old_cid);
+        }
+        if let Some((old_blur, _)) = self.blur_shm.take() {
+            let _ = libdelta::shm_unmap(old_blur);
+        }
+        let old_fb_shm = self.fb_shm_id;
+        self.fb_shm_id = new_shm_id;
+        self.fb_w = nw;
+        self.fb_h = nh;
+        let _ = libdelta::shm_unmap(old_fb_shm);
+        self.blur_shm = libdelta::shm_create(new_bytes).ok();
+
+        // SAFETY: `new_va` maps `nw * nh * 4` writable bytes owned by the compositor.
+        *fb_canvas = unsafe { Canvas::from_shm(new_va, nw, nh) };
+        fb_canvas.clear(BG);
+        self.flush_fb(self.cfg.brightness);
+        0
     }
 
     fn flush_fb(&self, brightness: u8) {
-        let mut pkt = FbPacket {
+        let pkt = FbPacket {
             shm_id: self.fb_shm_id,
-            width: FB_W as u32,
-            height: FB_H as u32,
-            pitch: (FB_W * 4) as u32,
+            width: self.fb_w as u32,
+            height: self.fb_h as u32,
+            pitch: (self.fb_w * 4) as u32,
             bpp: 32,
-            shm_bytes: (FB_W * FB_H * 4) as u32,
+            shm_bytes: (self.fb_w * self.fb_h * 4) as u32,
             soc_temp_mc: 0,
             brightness,
             hw_active: 0,
@@ -261,56 +316,52 @@ impl CompositorState {
         let req = pack_msg(MSG_FB_PRESENT, &pkt);
         let mut reply = IpcMessage::new(0);
         let _ = libdelta::port_call(self.fb_port, &req, &mut reply);
-        let _ = &mut pkt;
     }
 
-    fn present_splash(&self, fb_canvas: &mut Canvas, msg: &str) {
-        fb_canvas.clear(BG);
-        self.draw_status_bar(fb_canvas);
-        fb_canvas.draw_arc_star((FB_W / 2) as i32, 192, 24, ACCENT_YELLOW, ACCENT_AMBER);
-        fb_canvas.fill_gradient_h(210, 226, 220, 2, ACCENT_YELLOW, ACCENT_AMBER);
-        fb_canvas.draw_text_centered((FB_W / 2) as i32, 244, msg, MUTED, 1);
-        self.flush_fb(self.cfg.brightness);
-    }
+    /// Clean animated Boot Logo splash shown before first Setup/Desktop session (no Topbar).
+    fn animate_boot_logo(&self, c: &mut Canvas) {
+        let cx = (self.fb_w / 2) as i32;
+        let cy = (self.fb_h / 2) as i32 - 22;
+        let bar_w = 200i32;
+        let bar_x = cx - bar_w / 2;
+        let bar_y = cy + 68;
 
-    fn tick(&mut self, fb_canvas: &mut Canvas, child_shm: Option<(u64, usize)>) {
-        let now = libdelta::uptime_ms();
-        let mut dirty = false;
+        for step in 1..=4u32 {
+            let p = ease_out_cubic((step * 65_536) / 4);
+            let prog = ((p >> 8) as i32).clamp(0, 255);
+            c.clear(BG);
+            // Subtle warm horizon aura behind the Hollow Star emblem
+            c.fill_rect_alpha(cx - 84, cy - 52, 168, 104, 0x001E_2942, 90);
+            let r = 24 + (14 * prog) / 255;
+            c.draw_arc_star(cx, cy, r, ACCENT_YELLOW, ACCENT_AMBER);
+            c.draw_text_centered(cx, cy + 44, "HOLLOW STAR OS+", TEXT, 1);
 
-        if now.saturating_sub(self.last_clock_ms) >= 60_000 {
-            self.last_clock_ms = now;
-            self.cfg.clock_mm = (self.cfg.clock_mm + 1) % 60;
-            if self.cfg.clock_mm == 0 {
-                self.cfg.clock_hh = (self.cfg.clock_hh + 1) % 24;
+            c.draw_arc_box(
+                bar_x,
+                bar_y,
+                bar_w,
+                8,
+                ArcSharpStyle::cyberdeck_card(),
+                PANEL,
+                BORDER,
+                BORDER,
+            );
+            let fill_w = ((bar_w - 4) * prog) / 255;
+            if fill_w > 0 {
+                c.fill_gradient_h(bar_x + 2, bar_y + 2, fill_w, 4, ACCENT_YELLOW, ACCENT_AMBER);
             }
-            dirty = true;
-        }
-
-        if now.saturating_sub(self.last_temp_ms) >= 10_000 {
-            self.last_temp_ms = now;
-            if let Some(new_temp) = query_soc_temp_mc(self.fb_port)
-                && new_temp / 1000 != self.temp_mc / 1000
-            {
-                self.temp_mc = new_temp;
-                dirty = true;
-            }
-        }
-
-        if dirty {
-            self.composite_and_present(fb_canvas, child_shm);
+            self.flush_fb(self.cfg.brightness);
+            sleep_ms(18);
         }
     }
 
     fn composite_and_present(&self, fb_canvas: &mut Canvas, child_shm: Option<(u64, usize)>) {
         if let Some((_, app_va)) = child_shm {
-            let copy_pixels = APP_W * APP_H;
-            // SAFETY: `app_va` was mapped and verified to hold at least `APP_W * APP_H * 4` bytes.
+            let copy_pixels = self.fb_w * self.fb_h;
+            // SAFETY: `app_va` was mapped and verified to hold at least `fb_w * fb_h * 4` bytes.
             let src = unsafe { core::slice::from_raw_parts(app_va as *const u32, copy_pixels) };
-            let dst = &mut fb_canvas.pixels_mut()[BAR_H * FB_W..FB_H * FB_W];
-            dst.copy_from_slice(src);
+            fb_canvas.pixels_mut()[..copy_pixels].copy_from_slice(src);
         }
-
-        self.draw_status_bar(fb_canvas);
 
         if self.help_open {
             self.draw_help_overlay(fb_canvas);
@@ -319,82 +370,26 @@ impl CompositorState {
         self.flush_fb(self.cfg.brightness);
     }
 
-    fn draw_status_bar(&self, c: &mut Canvas) {
-        c.fill_rect(0, 0, FB_W as i32, BAR_H as i32, PANEL);
-        c.fill_gradient_h(
-            0,
-            (BAR_H - 2) as i32,
-            FB_W as i32,
-            2,
-            ACCENT_YELLOW,
-            ACCENT_AMBER,
-        );
-
-        c.draw_arc_star(15, 13, 9, ACCENT_YELLOW, ACCENT_AMBER);
-        c.draw_text(29, 6, "Hollow Star OS+", TEXT);
-        c.draw_arc_box(
-            148,
-            4,
-            82,
-            19,
-            ArcSharpStyle::sharp(),
-            PANEL_ALT,
-            ACCENT_YELLOW,
-            ACCENT_AMBER,
-        );
-        c.draw_text_centered(189, 6, "CYBERDECK", ACCENT_YELLOW, 1);
-
-        let mut line = [0u8; 96];
-        let mut w = BufWriter::new(&mut line);
-        w.str(if self.cfg.lang == Lang::Pl {
-            "PL | "
-        } else {
-            "EN | "
-        });
-        if wireless_enabled(&self.caps) {
-            w.str("BT/WiFi | ");
-        }
-        w.str(if self.cfg.audio_route == 1 {
-            "HDMI "
-        } else {
-            "JACK "
-        });
-        w.u32(u32::from(self.cfg.volume));
-        w.str("% | ");
-        w.u32(self.temp_mc / 1000);
-        w.str("C | ");
-        w.u32_pad2(u32::from(self.cfg.clock_hh));
-        w.str(":");
-        w.u32_pad2(u32::from(self.cfg.clock_mm));
-        w.str(" | [F1]");
-
-        c.draw_text_right((FB_W - 10) as i32, 6, w.as_str(), MUTED);
+    fn help_rect(&self) -> Rect {
+        let w = 492.min(self.fb_w as i32 - 40);
+        let h = 290.min(self.fb_h as i32 - 40);
+        Rect::new((self.fb_w as i32 - w) / 2, (self.fb_h as i32 - h) / 2, w, h)
     }
 
     fn animate_help_reveal(&self, fb_canvas: &mut Canvas) {
+        let r = self.help_rect();
         if let Some(scratch) = self.blur_scratch() {
-            fb_canvas.blur_tinted(
-                Rect {
-                    x: 74,
-                    y: 82,
-                    w: 492,
-                    h: 290,
-                },
-                3,
-                PANEL,
-                155,
-                scratch,
-            );
+            fb_canvas.blur_tinted(r, 4, PANEL, 165, scratch);
         }
+        let cx = r.x + r.w / 2;
+        let cy = r.y + r.h / 2;
         for step in 1..=3u32 {
-            let p = ease_out_cubic((step * 255) / 3) as i32;
-            let cur_w = 120 + ((492 - 120) * p) / 255;
-            let cur_h = 64 + ((290 - 64) * p) / 255;
-            let cx = 320 - cur_w / 2;
-            let cy = 227 - cur_h / 2;
+            let p = (ease_out_cubic((step * 65_536) / 3) >> 8) as i32;
+            let cur_w = 120 + ((r.w - 120) * p) / 255;
+            let cur_h = 64 + ((r.h - 64) * p) / 255;
             fb_canvas.draw_arc_box(
-                cx,
-                cy,
+                cx - cur_w / 2,
+                cy - cur_h / 2,
                 cur_w,
                 cur_h,
                 ArcSharpStyle::modal(),
@@ -409,36 +404,36 @@ impl CompositorState {
 
     fn draw_help_overlay(&self, c: &mut Canvas) {
         let lang = self.cfg.lang;
+        let r = self.help_rect();
         if let Some(scratch) = self.blur_scratch() {
-            c.blur_tinted(
-                Rect {
-                    x: 74,
-                    y: 82,
-                    w: 492,
-                    h: 290,
-                },
-                3,
+            c.draw_frosted_box(
+                r,
+                ArcSharpStyle::modal(),
+                4,
                 PANEL,
-                155,
+                185,
+                ACCENT_YELLOW,
+                ACCENT_AMBER,
                 scratch,
             );
+        } else {
+            c.draw_arc_box(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                ArcSharpStyle::modal(),
+                PANEL,
+                ACCENT_YELLOW,
+                ACCENT_AMBER,
+            );
         }
-        c.draw_arc_box(
-            74,
-            82,
-            492,
-            290,
-            ArcSharpStyle::modal(),
-            PANEL,
-            ACCENT_YELLOW,
-            ACCENT_AMBER,
-        );
-        c.fill_rect(82, 86, 476, 28, PANEL_ALT);
-        c.fill_gradient_h(82, 114, 476, 2, ACCENT_YELLOW, ACCENT_AMBER);
-        c.draw_arc_star(96, 100, 8, ACCENT_YELLOW, ACCENT_AMBER);
+        c.fill_rect(r.x + 8, r.y + 4, r.w - 16, 28, PANEL_ALT);
+        c.fill_gradient_h(r.x + 8, r.y + 32, r.w - 16, 2, ACCENT_YELLOW, ACCENT_AMBER);
+        c.draw_arc_star(r.x + 22, r.y + 18, 8, ACCENT_YELLOW, ACCENT_AMBER);
         c.draw_text(
-            110,
-            91,
+            r.x + 36,
+            r.y + 9,
             tr(
                 lang,
                 "Quick Help [F1] - Keyboard Controls",
@@ -447,51 +442,46 @@ impl CompositorState {
             ACCENT,
         );
 
-        let mut y = 128;
+        let mut y = r.y + 46;
         for line in [
             tr(
                 lang,
-                "Arrows / Tab  : Move focus or scroll items",
-                "Strzalki / Tab: Wybor elementu lub przewijanie",
+                "Arrows / Tab  : Switch Dock, Menu, or UI Focus",
+                "Strzalki / Tab: Wybor elementu / Dock / Menu",
             ),
             tr(
                 lang,
-                "Enter         : Launch app / Confirm action",
-                "Enter         : Uruchom aplikacje / Zatwierdz",
+                "Enter         : Open 3x3 Launcher / Start App",
+                "Enter         : Otworz Launcher 3x3 / Uruchom",
             ),
             tr(
                 lang,
-                "Esc / Q       : Return to Launcher / Back",
-                "Esc / Q       : Wroc do Launchera / Wstecz",
+                "P (Launcher)  : Pin or Unpin App to Dock",
+                "P (Launcher)  : Przypnij / Odepnij w Docku",
             ),
             tr(
                 lang,
-                "Terminal.hsapp: Type POSIX/VFS commands + Enter",
-                "Terminal.hsapp: Wpisz komendy VFS i nacisnij Enter",
+                "Esc           : Close Window / Return to Desktop",
+                "Esc           : Zamknij okno / Wroc na Pulpit",
             ),
             tr(
                 lang,
-                "Ctrl+S        : Save document (Markdown Notes)",
-                "Ctrl+S        : Zapisz plik (Notatki Markdown)",
+                "M (Desktop)   : Open Topbar Menu (File/Edit)",
+                "M (Pulpit)    : Menu Topbar (Plik/Edycja)",
             ),
             tr(
                 lang,
-                "Ctrl+N / Ctrl+F : New note / Find text",
-                "Ctrl+N / Ctrl+F : Nowa notatka / Szukaj tekstu",
-            ),
-            tr(
-                lang,
-                "F1            : Open or close this Help overlay",
-                "F1            : Pokaz lub zamknij to okno Pomocy",
+                "Ctrl+S / N/F  : Notes shortcuts  |  [F1] Help",
+                "Ctrl+S / N/F  : Skroty Notatek  |  [F1] Pomoc",
             ),
         ] {
-            c.draw_text(98, y, line, TEXT);
-            y += 26;
+            c.draw_text(r.x + 22, y, line, TEXT);
+            y += 28;
         }
 
         c.draw_text_centered(
-            320,
-            340,
+            r.x + r.w / 2,
+            r.y + r.h - 32,
             tr(
                 lang,
                 "Press [F1], [Enter] or [Esc] to resume",
@@ -500,7 +490,7 @@ impl CompositorState {
             OK_GREEN,
             1,
         );
-        c.draw_text_right(552, 340, "USB HID Cyberdeck", CYAN);
+        c.draw_text_right(r.x + r.w - 18, r.y + 9, "Hollow Star OS+", CYAN);
     }
 
     fn poll_unified_key(
@@ -548,35 +538,34 @@ impl CompositorState {
     }
 }
 
-fn reply_pkt_fn(reply_port: u64, pkt: &DesktopPacket) {
-    if reply_port != 0 {
-        let reply = pack_msg(MSG_DESKTOP_ACK, pkt);
-        let _ = libdelta::port_reply(reply_port as usize, &reply);
-    }
-}
-
-fn query_soc_temp_mc(fb_port: usize) -> Option<u32> {
+fn set_fb_mode(fb_port: usize, width: u32, height: u32) -> i32 {
     let req_pkt = FbPacket {
         shm_id: 0,
-        width: 0,
-        height: 0,
-        pitch: 0,
-        bpp: 0,
-        shm_bytes: 0,
+        width,
+        height,
+        pitch: width * 4,
+        bpp: 32,
+        shm_bytes: width * height * 4,
         soc_temp_mc: 0,
         brightness: 100,
         hw_active: 0,
         _pad: [0; 2],
         status: 0,
     };
-    let req = pack_msg(MSG_FB_GET_INFO, &req_pkt);
+    let req = pack_msg(MSG_FB_SET_MODE, &req_pkt);
     let mut reply = IpcMessage::new(0);
-    libdelta::port_call(fb_port, &req, &mut reply).ok()?;
-    let pkt = unpack_msg::<FbPacket>(&reply)?;
-    if pkt.soc_temp_mc > 0 {
-        Some(pkt.soc_temp_mc as u32)
-    } else {
-        None
+    if libdelta::port_call(fb_port, &req, &mut reply).is_err() {
+        return errno::EIO as i32;
+    }
+    unpack_msg::<FbPacket>(&reply)
+        .map(|p| p.status)
+        .unwrap_or(errno::EIO as i32)
+}
+
+fn reply_pkt_fn(reply_port: u64, pkt: &DesktopPacket) {
+    if reply_port != 0 {
+        let reply = pack_msg(MSG_DESKTOP_ACK, pkt);
+        let _ = libdelta::port_reply(reply_port as usize, &reply);
     }
 }
 

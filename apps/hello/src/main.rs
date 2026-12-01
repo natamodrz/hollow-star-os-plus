@@ -58,12 +58,16 @@ fn delta_main() -> usize {
         }
 
         let c = &mut desktop.canvas;
+        c.set_origin(0, 0);
         c.clear(BG);
+        let ox = ((c.width as i32) - 640) / 2;
+        let oy = ((c.height as i32) - 452) / 2;
+        c.set_origin(ox, oy);
         c.draw_arc_box(
             56,
             54,
             (APP_W - 112) as i32,
-            (APP_H - 108) as i32,
+            (APP_H - 136) as i32,
             ArcSharpStyle::modal(),
             PANEL,
             ACCENT_YELLOW,

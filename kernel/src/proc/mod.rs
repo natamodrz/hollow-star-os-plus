@@ -34,7 +34,7 @@ const USER_VM_LIMIT_VA: usize = 0x0000_2FFF_0000;
 const MAX_VM_ALLOC_PAGES: usize = 128;
 /// Fixed virtual base where `drv-fb` maps the physical VideoCore framebuffer aperture.
 const USER_FB_PHYS_VA: usize = 0x0000_3000_0000;
-const MAX_FB_MAP_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FB_MAP_BYTES: usize = 12 * 1024 * 1024;
 const MAX_USER_ELF_PAGES: usize = 128; // 512 KiB cap for user-spawned ELF images
 
 /// Device MMIO / IRQ grants supplied exclusively to EL0 driver servers.

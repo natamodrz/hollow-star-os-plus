@@ -286,8 +286,22 @@ pub fn map_user_page(
     let l2_pa = ensure_table_entry(l1_pa, va.l1_index())?;
     let l3_pa = ensure_table_entry(l2_pa, va.l2_index())?;
     let l3 = table_mut(l3_pa);
-    l3.entries[va.l3_index()] =
+    let idx = va.l3_index();
+    let had_mapping = (l3.entries[idx] & DESC_VALID) != 0;
+    l3.entries[idx] =
         (pa.as_usize() as u64 & PA_MASK) | attrs.descriptor_bits() | DESC_PAGE | DESC_VALID;
+    if had_mapping {
+        // SAFETY: Ensure stale TLB translations are invalidated when remapping an existing EL0 VA (e.g., FB mode switch).
+        unsafe {
+            asm!(
+                "dsb ishst",
+                "tlbi vmalle1is",
+                "dsb ish",
+                "isb",
+                options(nostack, preserves_flags)
+            );
+        }
+    }
     Ok(())
 }
 
