@@ -45,6 +45,7 @@ const SYS_ACT_ABOUT: u8 = 241;
 const SYS_ACT_SETUP: u8 = 242;
 const SYS_ACT_REBOOT: u8 = 243;
 const SYS_ACT_SHUTDOWN: u8 = 244;
+const SYS_ACT_USBDIAG: u8 = 245;
 
 const DESKTOP_START_ACTION: u8 = 200;
 
@@ -419,6 +420,14 @@ const USB_DIAG_MAX: usize = 24;
 
 struct UsbDiag {
     show: bool,
+    /// Opened from the system menu: shown even when input devices are bound.
+    pinned: bool,
+    /// Signature of an auto-shown log the user closed (stays hidden until the log changes).
+    dismissed_sig: Option<u32>,
+    /// `true` when a keyboard is bound (header text only).
+    has_kbd: bool,
+    /// `true` when a pointer is bound (header text only).
+    has_ptr: bool,
     last_poll_ms: u64,
     sig: u32,
     count: usize,
@@ -430,6 +439,10 @@ impl UsbDiag {
     const fn new() -> Self {
         Self {
             show: false,
+            pinned: false,
+            dismissed_sig: None,
+            has_kbd: false,
+            has_ptr: false,
             last_poll_ms: 0,
             sig: 0,
             count: 0,
@@ -531,7 +544,7 @@ impl CompositorState {
     }
 
     fn sys_menu_count(&self) -> usize {
-        if self.is_desktop { 5 } else { 4 }
+        if self.is_desktop { 6 } else { 5 }
     }
 
     fn sys_menu_entry(&self, idx: usize) -> (&'static str, u8) {
@@ -548,6 +561,10 @@ impl CompositorState {
                     SYS_ACT_SETUP,
                 ),
                 3 => (
+                    tr(lang, "USB Diagnostics", "Diagnostyka USB"),
+                    SYS_ACT_USBDIAG,
+                ),
+                4 => (
                     tr(lang, "Reboot / Reset", "Uruchom ponownie"),
                     SYS_ACT_REBOOT,
                 ),
@@ -564,6 +581,10 @@ impl CompositorState {
                     SYS_ACT_ABOUT,
                 ),
                 2 => (
+                    tr(lang, "USB Diagnostics", "Diagnostyka USB"),
+                    SYS_ACT_USBDIAG,
+                ),
+                3 => (
                     tr(lang, "Reboot / Reset", "Uruchom ponownie"),
                     SYS_ACT_REBOOT,
                 ),
@@ -1321,6 +1342,15 @@ impl CompositorState {
                 SYS_ACT_SETUP => {
                     return PollOutcome::SwitchApp("/system/apps/Setup.hsapp/exec", 0);
                 }
+                SYS_ACT_USBDIAG => {
+                    self.usb_diag.pinned = true;
+                    self.usb_diag.last_poll_ms = 0;
+                    self.refresh_usb_diag(fb_canvas, child_shm);
+                    if !self.usb_diag.show {
+                        self.composite_and_present(fb_canvas, child_shm);
+                    }
+                    return PollOutcome::None;
+                }
                 SYS_ACT_REBOOT => {
                     return PollOutcome::Power(true);
                 }
@@ -1440,6 +1470,13 @@ impl CompositorState {
         x: i32,
         y: i32,
     ) -> PollOutcome {
+        if self.usb_diag.show && (self.usb_diag.pinned || self.usb_diag_rect().contains(x, y)) {
+            self.usb_diag.show = false;
+            self.usb_diag.pinned = false;
+            self.usb_diag.dismissed_sig = Some(self.usb_diag.sig);
+            self.composite_and_present(fb_canvas, child_shm);
+            return PollOutcome::None;
+        }
         if self.help_open || self.about_open {
             self.help_open = false;
             self.about_open = false;
@@ -1475,11 +1512,13 @@ impl CompositorState {
         PollOutcome::Pointer(KeyCode::PointerClick, x as u32, y as u32, pointer_btn::LEFT)
     }
 
-    /// Every 1.5 s: if `drv-kbd` finished probing but bound neither a keyboard nor a mouse,
-    /// fetch its enumeration log and show it on screen (users without a UART can photograph it).
+    /// Every 1.5 s: if `drv-kbd` finished probing but bound no keyboard (or the log was opened
+    /// from the system menu), fetch its enumeration log and show it on screen (users without a
+    /// UART can photograph it). A click closes it until the log changes.
     fn refresh_usb_diag(&mut self, fb_canvas: &mut Canvas, child_shm: Option<(u64, usize)>) {
         let now = libdelta::uptime_ms();
-        if now < 4_000 || now.saturating_sub(self.usb_diag.last_poll_ms) < 1_500 {
+        let pinned = self.usb_diag.pinned;
+        if !pinned && (now < 4_000 || now.saturating_sub(self.usb_diag.last_poll_ms) < 1_500) {
             return;
         }
         self.usb_diag.last_poll_ms = now;
@@ -1489,9 +1528,10 @@ impl CompositorState {
         let Some(head) = query_usb_diag(kbd, 0) else {
             return;
         };
-        let no_input = head.flags & (KBD_DIAG_KEYBOARD | KBD_DIAG_POINTER) == 0
-            && head.flags & KBD_DIAG_PROBED != 0;
-        if !no_input {
+        self.usb_diag.has_kbd = head.flags & KBD_DIAG_KEYBOARD != 0;
+        self.usb_diag.has_ptr = head.flags & KBD_DIAG_POINTER != 0;
+        let no_kbd = !self.usb_diag.has_kbd && head.flags & KBD_DIAG_PROBED != 0;
+        if !no_kbd && !pinned {
             if self.usb_diag.show {
                 self.usb_diag.show = false;
                 self.composite_and_present(fb_canvas, child_shm);
@@ -1518,6 +1558,9 @@ impl CompositorState {
             }
         }
         self.usb_diag.count = count;
+        if !pinned && self.usb_diag.dismissed_sig == Some(sig) {
+            return;
+        }
         if !self.usb_diag.show || sig != self.usb_diag.sig {
             self.usb_diag.show = true;
             self.usb_diag.sig = sig;
@@ -1525,27 +1568,47 @@ impl CompositorState {
         }
     }
 
+    const USB_DIAG_LINE_H: i32 = 15;
+
+    /// Visible log rows and the overlay rectangle (bottom of the screen).
+    fn usb_diag_rect(&self) -> Rect {
+        let max_rows =
+            ((self.fb_h as i32 - BAR_H as i32 - 70) / Self::USB_DIAG_LINE_H).max(4) as usize;
+        let rows = self.usb_diag.count.min(max_rows);
+        let h = rows as i32 * Self::USB_DIAG_LINE_H + 52;
+        let w = self.fb_w as i32 - 16;
+        Rect::new(8, self.fb_h as i32 - h - 8, w, h)
+    }
+
     fn draw_usb_diag(&self, c: &mut Canvas) {
         let lang = self.cfg.lang;
-        let line_h = 15i32;
-        let max_rows = ((self.fb_h as i32 - BAR_H as i32 - 70) / line_h).max(4) as usize;
-        let rows = self.usb_diag.count.min(max_rows);
-        let skip = self.usb_diag.count - rows;
-        let h = rows as i32 * line_h + 52;
-        let w = self.fb_w as i32 - 16;
-        let y = self.fb_h as i32 - h - 8;
+        let line_h = Self::USB_DIAG_LINE_H;
+        let r = self.usb_diag_rect();
+        let rows = ((r.h - 52) / line_h).max(0) as usize;
+        let skip = self.usb_diag.count - rows.min(self.usb_diag.count);
+        let (w, h, y) = (r.w, r.h, r.y);
+        let ok = self.usb_diag.has_kbd && self.usb_diag.has_ptr;
+        let frame = if ok { ACCENT_AMBER } else { WARN_RED };
         c.fill_rect_alpha(8, y, w, h, 0x0008_0B14, 232);
-        c.draw_rect(8, y, w, h, WARN_RED);
-        c.draw_text(
-            20,
-            y + 8,
-            tr(
+        c.draw_rect(8, y, w, h, frame);
+        let title = match (self.usb_diag.has_kbd, self.usb_diag.has_ptr) {
+            (false, false) => tr(
                 lang,
                 "USB: no keyboard / mouse detected - diagnostic log (photo for bug report)",
                 "USB: brak klawiatury / myszy - log diagnostyczny (zrob zdjecie do zgloszenia)",
             ),
-            WARN_RED,
-        );
+            (false, true) => tr(
+                lang,
+                "USB: no keyboard detected - diagnostic log (photo; click to close)",
+                "USB: brak klawiatury - log diagnostyczny (zdjecie; klik zamyka)",
+            ),
+            _ => tr(
+                lang,
+                "USB diagnostic log (click to close)",
+                "Log diagnostyczny USB (klik zamyka)",
+            ),
+        };
+        c.draw_text(20, y + 8, title, frame);
         let mut ly = y + 30;
         for i in skip..self.usb_diag.count {
             c.draw_mono_text(20, ly, self.usb_diag.line(i), TEXT);

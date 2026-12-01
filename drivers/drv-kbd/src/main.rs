@@ -12,11 +12,12 @@
 
 use core::ptr::{read_volatile, write_volatile};
 
-use libdelta::delta_abi::hid::{MouseLayout, decode_boot_mouse};
+use libdelta::delta_abi::hid::{KeyboardLayout, MouseLayout, decode_boot_mouse};
 use libdelta::delta_abi::{
     IpcMessage, KBD_DIAG_KEYBOARD, KBD_DIAG_POINTER, KBD_DIAG_PROBED, KbdDiagPacket, KbdPacket,
-    KeyCode, MSG_KBD_ACK, MSG_KBD_DIAG, MSG_KBD_POINTER, MSG_KBD_READ, POINTER_FLAG_PRESENT,
-    PointerPacket, SVC_FB, SVC_KBD, errno, pack_msg, unpack_msg,
+    KeyCode, MSG_KBD_ACK, MSG_KBD_DIAG, MSG_KBD_POINTER, MSG_KBD_READ, POINTER_FLAG_ABSOLUTE,
+    POINTER_FLAG_PRESENT, POINTER_FLAG_REPORT, PointerPacket, SVC_FB, SVC_KBD, errno, pack_msg,
+    unpack_msg,
 };
 
 // DWC2 Core & Host register offsets
@@ -145,12 +146,50 @@ struct UsbTarget {
     data_pid: u32,
 }
 
-/// Pointing device bound on the bus (`layout == None` => HID Boot Protocol mouse).
+/// How reports of one bound HID interrupt endpoint are decoded.
 #[derive(Clone, Copy)]
-struct MouseTarget {
-    usb: UsbTarget,
-    layout: Option<MouseLayout>,
+enum HidDecode {
+    /// Fixed 8-byte Boot Keyboard report (no usable Report Descriptor).
+    BootKeyboard,
+    /// Fixed 3-4 byte Boot Mouse report (no usable Report Descriptor).
+    BootMouse,
+    /// Report Protocol, decoded with the interface's Report Descriptor. One endpoint may carry
+    /// both (combo 2.4 GHz receivers multiplex keyboard / mouse / consumer keys by Report ID).
+    Report {
+        kbd: Option<KeyboardLayout>,
+        mouse: Option<MouseLayout>,
+    },
 }
+
+/// One bound HID interface (interrupt-IN endpoint) and its key-change state.
+#[derive(Clone, Copy)]
+struct HidEndpoint {
+    usb: UsbTarget,
+    iface: u8,
+    decode: HidDecode,
+    /// Previous boot-format keyboard report (`[mods, 0, k1..k6]`) for press detection.
+    prev: [u8; 8],
+    /// Raw reports still to mirror into the diagnostic log.
+    log_reports: u8,
+}
+
+impl HidEndpoint {
+    fn has_kbd(&self) -> bool {
+        matches!(
+            self.decode,
+            HidDecode::BootKeyboard | HidDecode::Report { kbd: Some(_), .. }
+        )
+    }
+
+    fn has_mouse(&self) -> bool {
+        matches!(
+            self.decode,
+            HidDecode::BootMouse | HidDecode::Report { mouse: Some(_), .. }
+        )
+    }
+}
+
+const MAX_HID_EPS: usize = 8;
 
 const MAX_HID_IFACES: usize = 4;
 
@@ -332,10 +371,12 @@ struct Dwc2Host {
     /// `(keyboard, mouse)` bound state of the previous probe, to avoid repeating the UART log.
     last_result: Option<(bool, bool)>,
     next_addr: u8,
-    kbd: Option<UsbTarget>,
-    mouse: Option<MouseTarget>,
-    prev_report: [u8; 8],
+    eps: [Option<HidEndpoint>; MAX_HID_EPS],
+    queue: KeyQueue,
+    /// Pointer motion accumulated from reports read by any poll, delivered on `MSG_KBD_POINTER`.
+    ptr_acc: PointerPacket,
     repeat_key: u8,
+    repeat_mods: u8,
     repeat_start_ms: u64,
     last_repeat_ms: u64,
 }
@@ -355,10 +396,11 @@ impl Dwc2Host {
             good_alias: None,
             last_result: None,
             next_addr: 2,
-            kbd: None,
-            mouse: None,
-            prev_report: [0; 8],
+            eps: [None; MAX_HID_EPS],
+            queue: KeyQueue::new(),
+            ptr_acc: PointerPacket::default(),
             repeat_key: 0,
+            repeat_mods: 0,
             repeat_start_ms: 0,
             last_repeat_ms: 0,
         }
@@ -911,8 +953,7 @@ impl Dwc2Host {
         };
         for offset in aliases {
             self.dma_bus_offset = offset;
-            self.kbd = None;
-            self.mouse = None;
+            self.eps = [None; MAX_HID_EPS];
             self.next_addr = 2;
             let mut l = Line::new("probe #");
             l.dec(self.probe_runs).s(" DMA alias 0x").hex(offset, 8);
@@ -927,17 +968,25 @@ impl Dwc2Host {
             }
         }
         self.log_summary();
-        self.kbd.is_some() || self.mouse.is_some()
+        self.has_keyboard() || self.has_mouse()
+    }
+
+    fn has_keyboard(&self) -> bool {
+        self.eps.iter().flatten().any(HidEndpoint::has_kbd)
+    }
+
+    fn has_mouse(&self) -> bool {
+        self.eps.iter().flatten().any(HidEndpoint::has_mouse)
     }
 
     fn log_summary(&mut self) {
         let mut l = Line::new("result: keyboard=");
-        l.s(if self.kbd.is_some() { "OK" } else { "none" })
+        l.s(if self.has_keyboard() { "OK" } else { "none" })
             .s(" mouse=")
-            .s(if self.mouse.is_some() { "OK" } else { "none" });
+            .s(if self.has_mouse() { "OK" } else { "none" });
         self.diag.push(&l);
         // Mirror the log on the serial console (boards with a UART) when the outcome changes.
-        let result = (self.kbd.is_some(), self.mouse.is_some());
+        let result = (self.has_keyboard(), self.has_mouse());
         if self.last_result == Some(result) {
             return;
         }
@@ -955,11 +1004,11 @@ impl Dwc2Host {
         let mut rep = KbdDiagPacket::empty();
         rep.line = req.line;
         rep.count = self.diag.count as u8;
-        rep.flags = (if self.kbd.is_some() {
+        rep.flags = (if self.has_keyboard() {
             KBD_DIAG_KEYBOARD
         } else {
             0
-        }) | (if self.mouse.is_some() {
+        }) | (if self.has_mouse() {
             KBD_DIAG_POINTER
         } else {
             0
@@ -1024,7 +1073,7 @@ impl Dwc2Host {
     }
 
     fn all_bound(&self) -> bool {
-        self.kbd.is_some() && self.mouse.is_some()
+        self.has_keyboard() && self.has_mouse()
     }
 
     fn try_probe_with_current_dma(&mut self) -> Probe {
@@ -1168,7 +1217,9 @@ impl Dwc2Host {
         self.delay_ms(120);
 
         for port in 1..=nbr_ports {
-            if self.all_bound() {
+            // Scan every port: a mouse receiver may expose its own (macro) keyboard interface,
+            // so "keyboard + mouse bound" must not hide a real keyboard on a later port.
+            if self.eps.iter().all(Option::is_some) {
                 break;
             }
             let mut pstat = [0u8; 4];
@@ -1490,77 +1541,48 @@ impl Dwc2Host {
             None,
         );
 
-        // Classify interfaces: boot keyboard (3) > keyboard proto (2) > generic HID (1);
-        // pointer: boot mouse (2) > report-protocol pointer with X/Y axes (1).
-        let mut best_kbd: Option<(u8, HidIface)> = None;
-        let mut best_mouse: Option<(u8, HidIface, Option<MouseLayout>)> = None;
-        for f in ifaces.iter().copied().filter(|f| f.ep != 0) {
-            if f.protocol == 2 {
-                if best_mouse.as_ref().is_none_or(|(r, _, _)| *r < 2) {
-                    best_mouse = Some((2, f, None));
-                }
-                continue;
-            }
-            if f.protocol == 0
-                && f.report_len > 0
-                && let Some(layout) =
-                    self.fetch_mouse_layout(dev_addr, ep0_mps, low_speed, hub_addr, hub_port, &f)
-            {
-                if best_mouse.is_none() {
-                    best_mouse = Some((1, f, Some(layout)));
-                }
-                continue;
-            }
-            let rank = if f.subclass == 1 && f.protocol == 1 {
-                3
-            } else if f.protocol == 1 {
-                2
-            } else {
-                1
-            };
-            if best_kbd.as_ref().is_none_or(|(r, _)| *r < rank) {
-                best_kbd = Some((rank, f));
-            }
-        }
-
+        // Like Linux `usbhid`: every HID interface whose Report Descriptor describes keys or
+        // pointer axes stays in Report Protocol and is decoded from that descriptor (combo
+        // receivers send `[ReportID, ...]` reports that Boot decoding garbles). Boot Protocol
+        // is only a fallback when the descriptor is unavailable or unparseable.
         let mut bound = false;
-        if self.kbd.is_none()
-            && let Some((_, f)) = best_kbd
-        {
-            self.hid_set_boot_and_idle(
-                dev_addr, ep0_mps, low_speed, hub_addr, hub_port, f.num, true,
-            );
-            self.kbd = Some(UsbTarget {
-                addr: dev_addr,
-                intr_ep: f.ep,
-                max_pkt: f.mps,
-                low_speed,
-                hub_addr,
-                hub_port,
-                data_pid: PID_DATA0,
-            });
-            libdelta::print("[el0/drv-kbd] HID keyboard interface bound\n");
-            let mut l = Line::new("   -> keyboard bound (if");
-            l.dec(u32::from(f.num)).s(")");
-            self.diag.push(&l);
-            bound = true;
-        }
-        if self.mouse.is_none()
-            && let Some((_, f, layout)) = best_mouse
-        {
-            // Boot mice are switched to the fixed 3-4 byte Boot Protocol; report-protocol pointers
-            // (QEMU `usb-tablet`, touch panels) keep their descriptor-defined layout.
-            self.hid_set_boot_and_idle(
+        for f in ifaces.iter().copied().filter(|f| f.ep != 0) {
+            let Some(slot) = self.eps.iter().position(Option::is_none) else {
+                self.diag.push(&Line::new("   (HID endpoint table full)"));
+                break;
+            };
+            let (kbd_l, mouse_l) = if f.report_len > 0 {
+                self.fetch_layouts(dev_addr, ep0_mps, low_speed, hub_addr, hub_port, &f)
+            } else {
+                (None, None)
+            };
+            let decode = if kbd_l.is_some() || mouse_l.is_some() {
+                HidDecode::Report {
+                    kbd: kbd_l,
+                    mouse: mouse_l,
+                }
+            } else if f.protocol == 2 {
+                HidDecode::BootMouse
+            } else if f.protocol == 1 {
+                HidDecode::BootKeyboard
+            } else {
+                let mut l = Line::new("   -> if");
+                l.dec(u32::from(f.num)).s(" ignored (no keys/axes)");
+                self.diag.push(&l);
+                continue;
+            };
+            let boot = matches!(decode, HidDecode::BootKeyboard | HidDecode::BootMouse);
+            self.hid_set_protocol_and_idle(
                 dev_addr,
                 ep0_mps,
                 low_speed,
                 hub_addr,
                 hub_port,
                 f.num,
-                layout.is_none(),
+                f.subclass == 1,
+                boot,
             );
-            let absolute = layout.is_some_and(|l| l.is_absolute());
-            self.mouse = Some(MouseTarget {
+            let ep = HidEndpoint {
                 usb: UsbTarget {
                     addr: dev_addr,
                     intr_ep: f.ep,
@@ -1570,28 +1592,54 @@ impl Dwc2Host {
                     hub_port,
                     data_pid: PID_DATA0,
                 },
-                layout,
-            });
-            libdelta::print(match (layout.is_some(), absolute) {
-                (false, _) => "[el0/drv-kbd] HID Boot Mouse bound (relative)\n",
-                (true, true) => "[el0/drv-kbd] HID pointer bound (report protocol, absolute)\n",
-                (true, false) => "[el0/drv-kbd] HID pointer bound (report protocol, relative)\n",
-            });
-            let mut l = Line::new("   -> mouse bound (if");
-            l.dec(u32::from(f.num))
-                .s(match (layout.is_some(), absolute) {
-                    (false, _) => ", boot)",
-                    (true, true) => ", report abs)",
-                    (true, false) => ", report rel)",
-                });
-            self.diag.push(&l);
+                iface: f.num,
+                decode,
+                prev: [0; 8],
+                log_reports: 2,
+            };
+            self.eps[slot] = Some(ep);
             bound = true;
+
+            let mut l = Line::new("   -> if");
+            l.dec(u32::from(f.num));
+            match decode {
+                HidDecode::BootKeyboard => {
+                    l.s(" keyboard (boot)");
+                    libdelta::print("[el0/drv-kbd] HID keyboard interface bound (boot)\n");
+                }
+                HidDecode::BootMouse => {
+                    l.s(" mouse (boot)");
+                    libdelta::print("[el0/drv-kbd] HID Boot Mouse bound (relative)\n");
+                }
+                HidDecode::Report { kbd, mouse } => {
+                    if let Some(k) = kbd {
+                        l.s(" kbd id=").dec(u32::from(k.report_id));
+                        libdelta::print("[el0/drv-kbd] HID keyboard interface bound\n");
+                    }
+                    if let Some(m) = mouse {
+                        l.s(if m.is_absolute() { " abs" } else { " mouse" })
+                            .s(" id=")
+                            .dec(u32::from(m.report_id))
+                            .s(" x")
+                            .dec(u32::from(m.x.bits))
+                            .s("@")
+                            .dec(u32::from(m.x.bit_off));
+                        libdelta::print(if m.is_absolute() {
+                            "[el0/drv-kbd] HID pointer bound (report protocol, absolute)\n"
+                        } else {
+                            "[el0/drv-kbd] HID pointer bound (report protocol, relative)\n"
+                        });
+                    }
+                }
+            }
+            self.diag.push(&l);
         }
         bound
     }
 
+    /// `SET_PROTOCOL` (Boot Interface Subclass only) and `SET_IDLE(0)` for HID interface `iface`.
     #[allow(clippy::too_many_arguments)]
-    fn hid_set_boot_and_idle(
+    fn hid_set_protocol_and_idle(
         &self,
         dev_addr: u8,
         ep0_mps: u16,
@@ -1599,17 +1647,18 @@ impl Dwc2Host {
         hub_addr: u8,
         hub_port: u8,
         iface: u8,
-        boot_protocol: bool,
+        boot_subclass: bool,
+        boot: bool,
     ) {
-        if boot_protocol {
-            // HID SET_PROTOCOL(0 = Boot Protocol)
+        if boot_subclass {
+            // HID SET_PROTOCOL(0 = Boot, 1 = Report). Stalls are harmless and ignored.
             let _ = self.control_transfer(
                 dev_addr,
                 ep0_mps,
                 low_speed,
                 hub_addr,
                 hub_port,
-                [0x21, 0x0B, 0x00, 0x00, iface, 0x00, 0x00, 0x00],
+                [0x21, 0x0B, u8::from(!boot), 0x00, iface, 0x00, 0x00, 0x00],
                 None,
             );
         }
@@ -1625,8 +1674,8 @@ impl Dwc2Host {
         );
     }
 
-    /// Reads the interface HID Report Descriptor and returns a pointer layout if it has X/Y axes.
-    fn fetch_mouse_layout(
+    /// Reads the interface HID Report Descriptor and returns its keyboard / pointer layouts.
+    fn fetch_layouts(
         &self,
         dev_addr: u8,
         ep0_mps: u16,
@@ -1634,30 +1683,34 @@ impl Dwc2Host {
         hub_addr: u8,
         hub_port: u8,
         f: &HidIface,
-    ) -> Option<MouseLayout> {
+    ) -> (Option<KeyboardLayout>, Option<MouseLayout>) {
         let mut desc = [0u8; 256];
         let want = usize::from(f.report_len).min(desc.len());
-        let len = self
-            .control_transfer(
-                dev_addr,
-                ep0_mps,
-                low_speed,
-                hub_addr,
-                hub_port,
-                [
-                    0x81,
-                    0x06,
-                    0x00,
-                    0x22,
-                    f.num,
-                    0x00,
-                    (want & 0xFF) as u8,
-                    (want >> 8) as u8,
-                ],
-                Some(&mut desc[..want]),
-            )
-            .ok()?;
-        MouseLayout::parse(&desc[..len])
+        let res = self.control_transfer(
+            dev_addr,
+            ep0_mps,
+            low_speed,
+            hub_addr,
+            hub_port,
+            [
+                0x81,
+                0x06,
+                0x00,
+                0x22,
+                f.num,
+                0x00,
+                (want & 0xFF) as u8,
+                (want >> 8) as u8,
+            ],
+            Some(&mut desc[..want]),
+        );
+        match res {
+            Ok(len) => (
+                KeyboardLayout::parse(&desc[..len]),
+                MouseLayout::parse(&desc[..len]),
+            ),
+            Err(_) => (None, None),
+        }
     }
 
     /// Issues one interrupt-IN poll on `target`, toggling DATA0/DATA1 on success or toggle error.
@@ -1687,61 +1740,123 @@ impl Dwc2Host {
         res
     }
 
-    /// Polls the bound pointing device once and returns its normalized report (if any).
-    fn poll_mouse(&mut self) -> PointerPacket {
-        let Some(mut m) = self.mouse else {
-            return PointerPacket::default();
-        };
-        let mut report = [0u8; 64];
-        let len = usize::from(m.usb.max_pkt).clamp(8, 64);
-        let res = self.poll_intr(&mut m.usb, &mut report[..len]);
-        self.mouse = Some(m);
-        let decoded = match res {
-            Ok(n) if n > 0 => match m.layout {
-                Some(layout) => layout.decode(&report[..n]),
-                None => decode_boot_mouse(&report[..n]),
-            },
-            _ => None,
-        };
-        decoded.unwrap_or(PointerPacket {
-            flags: POINTER_FLAG_PRESENT,
-            ..PointerPacket::default()
-        })
+    /// Polls every bound endpoint offering keys (`want_kbd`) or pointer input once; decoded
+    /// reports feed the key queue and the pointer accumulator, whichever they contain.
+    fn poll_endpoints(&mut self, want_kbd: bool) -> bool {
+        let mut got_key_report = false;
+        for i in 0..MAX_HID_EPS {
+            let Some(mut ep) = self.eps[i] else {
+                continue;
+            };
+            if (want_kbd && !ep.has_kbd()) || (!want_kbd && !ep.has_mouse()) {
+                continue;
+            }
+            let mut report = [0u8; 64];
+            let len = usize::from(ep.usb.max_pkt).clamp(8, 64);
+            if let Ok(n) = self.poll_intr(&mut ep.usb, &mut report[..len])
+                && n > 0
+            {
+                got_key_report |= self.handle_report(&mut ep, &report[..n]);
+            }
+            self.eps[i] = Some(ep);
+        }
+        got_key_report
     }
 
-    fn poll_keyboard(&mut self, queue: &mut KeyQueue) {
-        let Some(mut target) = self.kbd else {
-            return;
-        };
-        let mut report = [0u8; 64];
-        let len = usize::from(target.max_pkt).clamp(8, 64);
-        let res = self.poll_intr(&mut target, &mut report[..len]);
-        self.kbd = Some(target);
-        match res {
-            Ok(n) if n >= 3 => {
-                let mut rep8 = [0u8; 8];
-                let m = n.min(8);
-                rep8[..m].copy_from_slice(&report[..m]);
-                self.decode_hid_report(&rep8, queue);
-                self.prev_report = rep8;
+    /// Decodes one raw report of `ep`; returns `true` if it was a keyboard report.
+    fn handle_report(&mut self, ep: &mut HidEndpoint, rep: &[u8]) -> bool {
+        if ep.log_reports > 0 && rep.iter().any(|&b| b != 0) {
+            ep.log_reports -= 1;
+            let mut l = Line::new("   if");
+            l.dec(u32::from(ep.iface)).s(" rep:");
+            for &b in rep.iter().take(12) {
+                l.s(" ").hex(u32::from(b), 2);
             }
-            Ok(_) => {}
-            Err(_) => {
-                // Repeat held navigation key smoothly using real uptime_ms timing (420ms delay, 95ms rate).
-                if self.repeat_key != 0 {
-                    let t = Self::now_ms();
-                    if t.saturating_sub(self.repeat_start_ms) >= 420
-                        && t.saturating_sub(self.last_repeat_ms) >= 95
-                    {
-                        self.last_repeat_ms = t;
-                        emit_hid_usage(self.repeat_key, self.prev_report[0], queue);
+            self.diag.push(&l);
+        }
+        match ep.decode {
+            HidDecode::BootKeyboard => {
+                if rep.len() < 3 {
+                    return false;
+                }
+                let mut rep8 = [0u8; 8];
+                let m = rep.len().min(8);
+                rep8[..m].copy_from_slice(&rep[..m]);
+                self.key_report(ep, rep8);
+                true
+            }
+            HidDecode::BootMouse => {
+                if let Some(p) = decode_boot_mouse(rep) {
+                    self.add_pointer(p);
+                }
+                false
+            }
+            HidDecode::Report { kbd, mouse } => {
+                if let Some(p) = mouse.and_then(|m| m.decode(rep)) {
+                    self.add_pointer(p);
+                }
+                match kbd.and_then(|k| k.decode(rep)) {
+                    Some(rep8) => {
+                        self.key_report(ep, rep8);
+                        true
                     }
+                    None => false,
                 }
             }
         }
     }
 
-    fn decode_hid_report(&mut self, rep: &[u8; 8], queue: &mut KeyQueue) {
+    fn add_pointer(&mut self, p: PointerPacket) {
+        let acc = &mut self.ptr_acc;
+        if p.flags & POINTER_FLAG_ABSOLUTE != 0 {
+            acc.x = p.x;
+            acc.y = p.y;
+        } else {
+            acc.x = acc.x.saturating_add(p.x);
+            acc.y = acc.y.saturating_add(p.y);
+        }
+        acc.wheel = acc.wheel.saturating_add(p.wheel);
+        acc.buttons = p.buttons;
+        acc.flags |= p.flags | POINTER_FLAG_PRESENT | POINTER_FLAG_REPORT;
+    }
+
+    /// Polls the pointing device(s) and returns the accumulated normalized report (if any).
+    fn poll_mouse(&mut self) -> PointerPacket {
+        if !self.has_mouse() {
+            return PointerPacket::default();
+        }
+        self.poll_endpoints(false);
+        let pkt = self.ptr_acc;
+        self.ptr_acc = PointerPacket::default();
+        if pkt.flags & POINTER_FLAG_REPORT != 0 {
+            pkt
+        } else {
+            PointerPacket {
+                flags: POINTER_FLAG_PRESENT,
+                ..PointerPacket::default()
+            }
+        }
+    }
+
+    fn poll_keyboard(&mut self) {
+        if !self.has_keyboard() {
+            return;
+        }
+        if self.poll_endpoints(true) || self.repeat_key == 0 {
+            return;
+        }
+        // No new report: repeat a held navigation key (420 ms delay, 95 ms rate).
+        let t = Self::now_ms();
+        if t.saturating_sub(self.repeat_start_ms) >= 420
+            && t.saturating_sub(self.last_repeat_ms) >= 95
+        {
+            self.last_repeat_ms = t;
+            emit_hid_usage(self.repeat_key, self.repeat_mods, &mut self.queue);
+        }
+    }
+
+    /// Emits newly pressed keys of a boot-format report and tracks the held navigation key.
+    fn key_report(&mut self, ep: &mut HidEndpoint, rep: [u8; 8]) {
         let mods = rep[0];
         let mut active_nav = 0u8;
         for &code in &rep[2..8] {
@@ -1751,10 +1866,12 @@ impl Dwc2Host {
             if matches!(code, 0x4F..=0x52 | 0x2A) {
                 active_nav = code;
             }
-            if !self.prev_report[2..8].contains(&code) {
-                emit_hid_usage(code, mods, queue);
+            if !ep.prev[2..8].contains(&code) {
+                emit_hid_usage(code, mods, &mut self.queue);
             }
         }
+        ep.prev = rep;
+        self.repeat_mods = mods;
         if active_nav != self.repeat_key {
             self.repeat_key = active_nav;
             let t = Self::now_ms();
@@ -1863,7 +1980,6 @@ fn delta_main() -> usize {
     }
 
     let mut host = Dwc2Host::new(mmio.virt_base, dma.phys_addr, dma.user_va);
-    let mut queue = KeyQueue::new();
 
     if host.probe_and_bind_hid() {
         libdelta::print("[el0/drv-kbd] USB HID input online (EL0, svc.kbd)\n");
@@ -1880,8 +1996,8 @@ fn delta_main() -> usize {
             match msg.tag {
                 MSG_KBD_READ => {
                     reprobe.maybe_reprobe(&mut host);
-                    host.poll_keyboard(&mut queue);
-                    let pkt = queue.pop().unwrap_or(KbdPacket {
+                    host.poll_keyboard();
+                    let pkt = host.queue.pop().unwrap_or(KbdPacket {
                         kind: 0,
                         ch: 0,
                         _pad: [0; 2],
@@ -1938,7 +2054,7 @@ impl Reprobe {
     }
 
     fn maybe_reprobe(&mut self, host: &mut Dwc2Host) {
-        let none_bound = host.kbd.is_none() && host.mouse.is_none();
+        let none_bound = !host.has_keyboard() && !host.has_mouse();
         let partial = !none_bound && !host.all_bound();
         let interval = if none_bound {
             2_000
