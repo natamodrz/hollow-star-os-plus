@@ -76,6 +76,8 @@ const HCCHAR_ODDFRM: u32 = 1 << 29;
 const CTRL_TIMEOUT_MS: u64 = 250;
 const INTR_TIMEOUT_MS: u64 = 4;
 const SPLIT_TIMEOUT_MS: u64 = 8;
+/// Wall-clock budget for a device NAKing a split control stage.
+const SPLIT_CTRL_NAK_MS: u64 = 500;
 /// Retries for transaction errors (`XactErr`) / timeouts, like the hardware error counter in Linux.
 const XACT_RETRIES: u32 = 3;
 const HCSPLT_SPLTENA: u32 = 1 << 31;
@@ -690,8 +692,16 @@ impl Dwc2Host {
     /// device NAKed: an interrupt poll returns "no data", a control stage restarts the SSPLIT.
     fn split_xfer(&self, hcchar: u32, splt: u32, tsiz: u32, periodic: bool) -> Result<(), u32> {
         let mut errors = 0u32;
-        let mut naks = 0u32;
-        'start: for _ in 0..64 {
+        let mut tt_naks = 0u32;
+        // Control transfers: a device may NAK the data/status stage while it prepares the answer
+        // (keyboards often do for several ms). Retry NAKs on a wall-clock budget, one attempt per
+        // microframe — Linux allows up to 5 s per control URB. (A fixed 64-iteration limit made
+        // `GET_DESCRIPTOR` / `GET_CONFIG` fail with NAK on a real RPi 3B behind the LAN9514.)
+        let deadline = Self::now_ms().saturating_add(SPLIT_CTRL_NAK_MS);
+        'start: loop {
+            if !periodic && Self::now_ms() >= deadline {
+                return Err(self.last_hcint.get() | HCINT_NAK);
+            }
             let h = self.run_ch0(hcchar, splt, tsiz, SPLIT_TIMEOUT_MS, false);
             if (h & HCINT_XFERCOMP) != 0 {
                 return Ok(());
@@ -701,17 +711,19 @@ impl Dwc2Host {
                     return Err(h);
                 }
                 if (h & HCINT_NAK) != 0 {
-                    // Hub TT buffer busy: retry shortly.
-                    naks += 1;
-                    if periodic && naks > 3 {
+                    // Hub TT buffer busy: retry in the next microframe.
+                    tt_naks += 1;
+                    if periodic && tt_naks > 3 {
                         return Err(HCINT_NAK);
                     }
+                    self.wait_next_uframe();
                     continue 'start;
                 }
                 errors += 1;
                 if errors >= XACT_RETRIES {
                     return Err(h);
                 }
+                self.wait_next_uframe();
                 continue 'start;
             }
             for _ in 0..256 {
@@ -732,10 +744,8 @@ impl Dwc2Host {
                     if periodic {
                         return Err(HCINT_NAK);
                     }
-                    naks += 1;
-                    if naks > 2_000 {
-                        return Err(h);
-                    }
+                    // Device not ready yet: restart with a new SSPLIT next microframe.
+                    self.wait_next_uframe();
                     continue 'start;
                 }
                 if (h & (HCINT_STALL | HCINT_BBLERR | HCINT_DATATGLERR)) != 0 {
@@ -745,11 +755,22 @@ impl Dwc2Host {
                 if errors >= XACT_RETRIES {
                     return Err(h);
                 }
+                self.wait_next_uframe();
                 continue 'start;
             }
             return Err(HCINT_NYET);
         }
-        Err(self.last_hcint.get())
+    }
+
+    /// Spins until the host (micro)frame number changes (bounded), pacing NAK / error retries.
+    fn wait_next_uframe(&self) {
+        let start = self.read(HFNUM) & 0x3FFF;
+        for _ in 0..200_000 {
+            if (self.read(HFNUM) & 0x3FFF) != start {
+                return;
+            }
+            core::hint::spin_loop();
+        }
     }
 
     fn copy_dma_in(&self, want: usize, dst: &mut [u8]) -> usize {
@@ -1250,7 +1271,16 @@ impl Dwc2Host {
                             .hex(u32::from(u16::from_le_bytes([full[8], full[9]])), 4)
                             .s(":")
                             .hex(u32::from(u16::from_le_bytes([full[10], full[11]])), 4);
+                    } else {
+                        let h = self.last_hcint.get();
+                        l.s(" desc18 ");
+                        if h == 0 {
+                            l.s("timeout");
+                        } else {
+                            l.s(hcint_name(h));
+                        }
                     }
+                    l.s(" mps0=").dec(u32::from(child_mps));
                     self.diag.push(&l);
                     if ddesc[4] == 0x09 {
                         if depth < 2
