@@ -379,6 +379,23 @@ impl Diagnostics {
             ACCENT
         };
         c.draw_text(x, y + 26, w.as_str(), color);
+
+        // TBA-2.3 QPU fragment shaders: textured quad, opaque and premultiplied-alpha blend.
+        let mut s = [0u8; 112];
+        let mut w = BufWriter::new(&mut s);
+        w.str(tr(lang, "QPU blit: ", "QPU blit: "));
+        w.str(test_status_name(info.blit_status));
+        w.str(tr(lang, " | alpha blend: ", " | mieszanie alfa: "));
+        w.str(test_status_name(info.blend_status));
+        let ok = info.blit_status == GPU_TEST_OK && info.blend_status == GPU_TEST_OK;
+        let color = if ok {
+            CYAN
+        } else if info.blit_status == GPU_TEST_NOT_RUN {
+            MUTED
+        } else {
+            ACCENT
+        };
+        c.draw_text(x, y + 52, w.as_str(), color);
     }
 
     /// Overview line: detected UPS / battery fuel gauge.

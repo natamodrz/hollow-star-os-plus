@@ -17,9 +17,13 @@
 //!      reference, then GPU and CPU fill times are measured;
 //!    - **bin → render pipeline:** an empty binning pass (`CT0`, tile allocation + tile state
 //!      memory) followed by a rendering pass that branches into the per-tile lists.
-//! 4. Serves `MSG_GPU_INFO`. Frames are still composed by the CPU ([`RENDERER_CPU`]); GPU
-//!    composition is TBA-2.3. QEMU `raspi3b` has no V3D, so it reports `present = 0` there and
-//!    never allocates GPU memory.
+//! 4. TBA-2.3: draws a textured quad through an NV shader state with the QPU fragment
+//!    shaders [`qpu::BLIT`] (opaque) and [`qpu::BLEND`] (premultiplied alpha over the frame
+//!    loaded into the tile buffer), sampling a 64 × 64 RGBA32R texture with TMU0, and checks
+//!    every pixel against the CPU reference.
+//! 5. Serves `MSG_GPU_INFO`. Frames are still composed by the CPU ([`RENDERER_CPU`]) until
+//!    surfaces live in GPU memory (TBA-2.3b). QEMU `raspi3b` has no V3D, so it reports
+//!    `present = 0` there and never allocates GPU memory.
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
@@ -27,7 +31,7 @@ use core::sync::atomic::{Ordering, fence};
 use libdelta::delta_abi::gpu::{
     GPU_TEST_CL_ERROR, GPU_TEST_MISMATCH, GPU_TEST_NO_MEMORY, GPU_TEST_NOT_RUN, GPU_TEST_OK,
     GPU_TEST_TIMEOUT, GpuInfoPacket, MSG_GPU_ACK, MSG_GPU_INFO, RENDERER_CPU, V3D_IDENT0,
-    V3D_IDENT1, cl, decode_ident, reg, test_status_name,
+    V3D_IDENT1, cl, decode_ident, nv, qpu, reg, test_status_name,
 };
 use libdelta::delta_abi::{
     FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GPU_MEM_ALLOC, MSG_FB_V3D_POWER, SVC_FB, SVC_GPU,
@@ -38,13 +42,26 @@ use libdelta::delta_abi::{
 const POOL_BYTES: u32 = 256 * 1024;
 const BIN_CL: u32 = 0x0_0000;
 const RENDER_CL: u32 = 0x0_1000;
-/// Rendering control-list slot (the 12-tile surface list is 143 bytes).
-const RENDER_CL_BYTES: usize = 512;
+/// Rendering control-list slot (the 12-tile compose list is 239 bytes).
+const RENDER_CL_BYTES: usize = 1024;
+/// Fragment shader code (8-byte aligned), its uniforms (TMU `P0`, `P1`), the NV shader
+/// state record (16-byte aligned) and the shaded vertices.
+const SHADER: u32 = 0x0_1400;
+const SHADER_BYTES: u32 = 0x200;
+const UNIFORMS: u32 = 0x0_1600;
+const NV_RECORD: u32 = 0x0_1680;
+const VERTICES: u32 = 0x0_1700;
 const TILE_STATE: u32 = 0x0_3000;
 const TILE_ALLOC: u32 = 0x0_4000;
 const TILE_ALLOC_BYTES: u32 = 0x4000;
 const OVERFLOW: u32 = 0x0_8000;
-const OVERFLOW_BYTES: u32 = 0x8000;
+const OVERFLOW_BYTES: u32 = 0x4000;
+/// Source texture for the blit tests (4 KiB aligned, 64 × 64 RGBA32R).
+const TEXTURE: u32 = 0x0_C000;
+const TEX_SIDE: u32 = 64;
+/// Where the textured quad lands in the test frame (spans 2 × 2 tiles).
+const QUAD_X: u32 = 40;
+const QUAD_Y: u32 = 30;
 const SURFACE: u32 = 0x1_0000;
 /// Surface region: 256 × 192 RGBA8888 pixels.
 const SURFACE_W: u32 = 256;
@@ -61,8 +78,13 @@ const GPU_TIMING_RUNS: u32 = 64;
 const CPU_TIMING_RUNS: u32 = 8;
 
 const _: () = assert!(SURFACE + SURFACE_W * SURFACE_H * 4 <= POOL_BYTES);
-const _: () = assert!(OVERFLOW + OVERFLOW_BYTES <= SURFACE);
-const _: () = assert!(RENDER_CL + RENDER_CL_BYTES as u32 <= TILE_STATE);
+const _: () = assert!(OVERFLOW + OVERFLOW_BYTES <= TEXTURE);
+const _: () = assert!(TEXTURE + TEX_SIDE * TEX_SIDE * 4 <= SURFACE);
+const _: () = assert!(SHADER + SHADER_BYTES <= UNIFORMS);
+const _: () = assert!((qpu::BLEND.len() * 8) as u32 <= SHADER_BYTES);
+const _: () = assert!(VERTICES + 6 * nv::VERTEX_STRIDE as u32 <= TILE_STATE);
+const _: () = assert!(QUAD_X + TEX_SIDE <= TEST_W && QUAD_Y + TEX_SIDE <= TEST_H);
+const _: () = assert!(RENDER_CL + RENDER_CL_BYTES as u32 <= SHADER);
 const _: () = assert!(cl::bin_sizes(SURFACE_W, SURFACE_H).0 <= TILE_ALLOC - TILE_STATE);
 const _: () = assert!(cl::bin_sizes(SURFACE_W, SURFACE_H).1 <= TILE_ALLOC_BYTES);
 
@@ -151,6 +173,14 @@ impl Pool {
         }
     }
 
+    /// Writes word `i` of the region at `off` (callers keep it inside the pool).
+    fn set_word(&self, off: u32, i: usize, value: u32) {
+        debug_assert!(off as usize + i * 4 < POOL_BYTES as usize);
+        // SAFETY: `off + 4 * i` lies inside the mapped `POOL_BYTES` pool (checked by the
+        // callers' const layout asserts and loop bounds).
+        unsafe { write_volatile(self.words(off).add(i), value) };
+    }
+
     fn surface_fill(&self, value: u32, words: usize) {
         let p = self.words(SURFACE);
         for i in 0..words.min(SURFACE_WORDS) {
@@ -214,6 +244,14 @@ fn alloc_pool(fb: usize) -> Option<Pool> {
     Some(Pool { va, bus })
 }
 
+fn bin_memory(pool: &Pool) -> cl::BinMemory {
+    cl::BinMemory {
+        tile_alloc_bus: pool.bus(TILE_ALLOC),
+        tile_alloc_size: TILE_ALLOC_BYTES,
+        tile_state_bus: pool.bus(TILE_STATE),
+    }
+}
+
 /// Builds and runs a fill of the `width` × `height` frame at the surface; `tile_lists` makes
 /// it branch into binned tile lists.
 fn gpu_fill(gpu: &V3d, pool: &Pool, w: u32, h: u32, color: u32, tile_lists: Option<u32>) -> u8 {
@@ -263,14 +301,7 @@ fn fill_test(gpu: &V3d, pool: &Pool) -> (u8, u32, u32) {
 fn pipeline_test(gpu: &V3d, pool: &Pool) -> u8 {
     const COLOR: u32 = 0xFFF4_B41A;
     let mut buf = [0u8; 64];
-    let Some(len) = cl::bin_empty(
-        &mut buf,
-        TEST_W,
-        TEST_H,
-        pool.bus(TILE_ALLOC),
-        TILE_ALLOC_BYTES,
-        pool.bus(TILE_STATE),
-    ) else {
+    let Some(len) = cl::bin_empty(&mut buf, TEST_W, TEST_H, &bin_memory(pool)) else {
         return GPU_TEST_CL_ERROR;
     };
     pool.put(BIN_CL, &buf[..len]);
@@ -294,6 +325,128 @@ fn pipeline_test(gpu: &V3d, pool: &Pool) -> u8 {
     }
 }
 
+/// Source texel `(i, j)` of the blit tests: opaque gradient, or premultiplied alpha that
+/// rises left to right (`a = 4 * i`, colour channels never above `a`).
+fn texel(i: u32, j: u32, blend: bool) -> u32 {
+    if blend {
+        let a = 4 * i;
+        (a << 24) | (a << 16) | ((a / 2) << 8) | (a * j / TEX_SIDE)
+    } else {
+        0xFF00_0000 | ((4 * i) << 16) | ((4 * j) << 8) | ((2 * (i + j)) & 0xFF)
+    }
+}
+
+/// Frame pixel `(x, y)` before the blit tests.
+fn backdrop(x: u32, y: u32) -> u32 {
+    0xFF00_0040 | ((x & 0xFF) << 16) | ((y & 0xFF) << 8)
+}
+
+/// Draws the 64 × 64 textured quad over the test frame with [`qpu::BLIT`] or
+/// [`qpu::BLEND`] (bin → render with tile loads) and compares the whole frame with the CPU.
+fn quad_test(gpu: &V3d, pool: &Pool, blend: bool) -> u8 {
+    for j in 0..TEX_SIDE {
+        for i in 0..TEX_SIDE {
+            pool.set_word(TEXTURE, (j * TEX_SIDE + i) as usize, texel(i, j, blend));
+        }
+    }
+    pool.surface_fill(GUARD, SURFACE_WORDS);
+    for y in 0..TEST_H {
+        for x in 0..TEST_W {
+            pool.set_word(SURFACE, (y * TEST_W + x) as usize, backdrop(x, y));
+        }
+    }
+
+    let prog: &[u64] = if blend { &qpu::BLEND } else { &qpu::BLIT };
+    for (k, inst) in prog.iter().enumerate() {
+        pool.set_word(SHADER, 2 * k, *inst as u32);
+        pool.set_word(SHADER, 2 * k + 1, (*inst >> 32) as u32);
+    }
+    let Some((p0, p1)) = nv::tex_params(pool.bus(TEXTURE), TEX_SIDE, TEX_SIDE) else {
+        return GPU_TEST_CL_ERROR;
+    };
+    pool.set_word(UNIFORMS, 0, p0);
+    pool.set_word(UNIFORMS, 1, p1);
+    pool.put(
+        NV_RECORD,
+        &nv::record(pool.bus(SHADER), pool.bus(UNIFORMS), pool.bus(VERTICES)),
+    );
+    let quad = nv::quad(
+        QUAD_X as i32,
+        QUAD_Y as i32,
+        TEX_SIDE as i32,
+        TEX_SIDE as i32,
+    );
+    for (k, v) in quad.iter().enumerate() {
+        pool.put(VERTICES + (k * nv::VERTEX_STRIDE) as u32, v);
+    }
+
+    let mut buf = [0u8; 128];
+    let Some(len) = cl::bin_draw(
+        &mut buf,
+        TEST_W,
+        TEST_H,
+        &bin_memory(pool),
+        pool.bus(NV_RECORD),
+        quad.len() as u32,
+    ) else {
+        return GPU_TEST_CL_ERROR;
+    };
+    pool.put(BIN_CL, &buf[..len]);
+    gpu.write(reg::BPOA, pool.bus(OVERFLOW));
+    gpu.write(reg::BPOS, OVERFLOW_BYTES);
+    dsb();
+    let status = gpu.run(0, pool.bus(BIN_CL), pool.bus(BIN_CL) + len as u32);
+    if status != GPU_TEST_OK {
+        return status;
+    }
+
+    let mut rbuf = [0u8; RENDER_CL_BYTES];
+    let Some(len) = cl::render_compose(
+        &mut rbuf,
+        pool.bus(SURFACE),
+        TEST_W,
+        TEST_H,
+        pool.bus(TILE_ALLOC),
+    ) else {
+        return GPU_TEST_CL_ERROR;
+    };
+    pool.put(RENDER_CL, &rbuf[..len]);
+    let status = gpu.run(1, pool.bus(RENDER_CL), pool.bus(RENDER_CL) + len as u32);
+    if status != GPU_TEST_OK {
+        return status;
+    }
+
+    let tol = u32::from(blend);
+    for y in 0..TEST_H {
+        for x in 0..TEST_W {
+            let dst = backdrop(x, y);
+            let inside = (QUAD_X..QUAD_X + TEX_SIDE).contains(&x)
+                && (QUAD_Y..QUAD_Y + TEX_SIDE).contains(&y);
+            let want = if !inside {
+                dst
+            } else {
+                let src = texel(x - QUAD_X, y - QUAD_Y, blend);
+                if blend { qpu::blend_ref(src, dst) } else { src }
+            };
+            let got = pool.surface_word((y * TEST_W + x) as usize);
+            let ok = if inside {
+                qpu::close(got, want, tol)
+            } else {
+                got == want
+            };
+            if !ok {
+                return GPU_TEST_MISMATCH;
+            }
+        }
+    }
+    let frame = (TEST_W * TEST_H) as usize;
+    if (frame..SURFACE_WORDS).all(|i| pool.surface_word(i) == GUARD) {
+        GPU_TEST_OK
+    } else {
+        GPU_TEST_MISMATCH
+    }
+}
+
 fn self_test(gpu: &V3d, fb: usize, info: &mut GpuInfoPacket) {
     gpu.write(reg::INTDIS, 0xF);
     gpu.write(reg::INTCTL, 0xF);
@@ -308,6 +461,10 @@ fn self_test(gpu: &V3d, fb: usize, info: &mut GpuInfoPacket) {
     info.cpu_fill_us = cpu_us;
     if status == GPU_TEST_OK {
         info.pipeline_status = pipeline_test(gpu, &pool);
+    }
+    if info.pipeline_status == GPU_TEST_OK {
+        info.blit_status = quad_test(gpu, &pool, false);
+        info.blend_status = quad_test(gpu, &pool, true);
     }
     // ERRSTAT is informative only; a failing stage already carries its status.
     let _ = gpu.read(reg::ERRSTAT);
@@ -392,7 +549,23 @@ fn log_info(info: &GpuInfoPacket) {
         &mut n,
         test_status_name(info.pipeline_status).as_bytes(),
     );
-    push(&mut buf, &mut n, b"; renderer: CPU until TBA-2.3\n");
+    push(&mut buf, &mut n, b"\n");
+    print(&buf[..n]);
+
+    n = 0;
+    push(&mut buf, &mut n, b"[el0/drv-v3d] QPU textured quad: blit ");
+    push(
+        &mut buf,
+        &mut n,
+        test_status_name(info.blit_status).as_bytes(),
+    );
+    push(&mut buf, &mut n, b", alpha blend ");
+    push(
+        &mut buf,
+        &mut n,
+        test_status_name(info.blend_status).as_bytes(),
+    );
+    push(&mut buf, &mut n, b"; renderer: CPU until TBA-2.3b\n");
     print(&buf[..n]);
 }
 
@@ -418,6 +591,8 @@ fn delta_main() -> usize {
     info.renderer = RENDERER_CPU;
     info.fill_status = GPU_TEST_NOT_RUN;
     info.pipeline_status = GPU_TEST_NOT_RUN;
+    info.blit_status = GPU_TEST_NOT_RUN;
+    info.blend_status = GPU_TEST_NOT_RUN;
     if info.present != 0 {
         self_test(&gpu, fb, &mut info);
     }
