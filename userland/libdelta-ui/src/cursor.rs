@@ -15,8 +15,10 @@ const OUTLINE: u32 = 0x0005_0811;
 const FILL: u32 = 0x00F4_F1E8;
 const TIP: u32 = 0x00F5_C542;
 
-/// Arrow bitmap: `#` outline, `o` fill, `*` accent (bottom band + tail), `.` transparent.
-/// Hotspot = `(0, 0)`.
+/// Arrow bitmap: `#` outline, `o` body, `.` transparent. Hotspot = `(0, 0)`.
+///
+/// The body is shaded diagonally: it stays the fill colour in the top-left and fades into the
+/// tip colour towards the bottom band and tail (see [`shade_index`]).
 const SHAPE: [&[u8; CURSOR_W]; CURSOR_H] = [
     b"#...........",
     b"##..........",
@@ -29,21 +31,60 @@ const SHAPE: [&[u8; CURSOR_W]; CURSOR_H] = [
     b"#ooooooo#...",
     b"#oooooooo#..",
     b"#ooooooooo#.",
-    b"#******#####",
-    b"#***#**#....",
-    b"#**##**#....",
-    b"#*#..#**#...",
-    b"##...#**#...",
-    b"......#**#..",
+    b"#oooooo#####",
+    b"#ooo#oo#....",
+    b"#oo##oo#....",
+    b"#o#..#oo#...",
+    b"##...#oo#...",
+    b"......#oo#..",
     b"......####..",
 ];
+
+/// Number of colour steps in the fill → tip fade.
+const SHADES: usize = 9;
+/// `row + col` at which the fade starts (everything above-left of it is pure fill).
+const FADE_START: usize = 12;
+
+/// Gradient step of the body pixel at `(row, col)`: `0` = fill … `SHADES - 1` = tip.
+const fn shade_index(row: usize, col: usize) -> usize {
+    let d = row + col;
+    if d <= FADE_START {
+        0
+    } else if d - FADE_START >= SHADES - 1 {
+        SHADES - 1
+    } else {
+        d - FADE_START
+    }
+}
+
+/// Linear blend of two `0x00RRGGBB` colours, `num / den` of the way from `a` to `b`.
+fn blend(a: u32, b: u32, num: u32, den: u32) -> u32 {
+    let mut out = 0;
+    for shift in [0, 8, 16] {
+        let ca = (a >> shift) & 0xFF;
+        let cb = (b >> shift) & 0xFF;
+        let c = (ca * (den - num) + cb * num) / den;
+        out |= c << shift;
+    }
+    out
+}
+
+/// Fill → tip colour ramp used for the body.
+fn shade_ramp(fill: u32, tip: u32) -> [u32; SHADES] {
+    let mut ramp = [fill; SHADES];
+    for (i, c) in ramp.iter_mut().enumerate() {
+        *c = blend(fill, tip, i as u32, (SHADES - 1) as u32);
+    }
+    ramp
+}
 
 /// Software cursor with a save-under buffer.
 pub struct CursorSprite {
     saved: [u32; CURSOR_W * CURSOR_H],
     drawn_at: Option<(i32, i32)>,
-    /// `(outline, fill, tip)` colours.
-    colors: (u32, u32, u32),
+    outline: u32,
+    /// Body colours from fill (`[0]`) to tip (`[SHADES - 1]`).
+    ramp: [u32; SHADES],
 }
 
 impl Default for CursorSprite {
@@ -53,18 +94,21 @@ impl Default for CursorSprite {
 }
 
 impl CursorSprite {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             saved: [0; CURSOR_W * CURSOR_H],
             drawn_at: None,
-            colors: (OUTLINE, FILL, TIP),
+            outline: OUTLINE,
+            ramp: shade_ramp(FILL, TIP),
         }
     }
 
     /// Sets the `(outline, fill, tip)` colours used from the next [`Self::draw`]
     /// (see `theme::cursor_colors`).
     pub fn set_colors(&mut self, colors: (u32, u32, u32)) {
-        self.colors = colors;
+        let (outline, fill, tip) = colors;
+        self.outline = outline;
+        self.ramp = shade_ramp(fill, tip);
     }
 
     /// Screen rectangle `(x, y, w, h)` covered by the drawn cursor, if any.
@@ -122,11 +166,10 @@ impl CursorSprite {
                 }
                 let idx = (y * w + x) as usize;
                 self.saved[row * CURSOR_W + col] = px[idx];
-                let (outline, fill, tip) = self.colors;
-                px[idx] = match b {
-                    b'#' => outline,
-                    b'*' => tip,
-                    _ => fill,
+                px[idx] = if b == b'#' {
+                    self.outline
+                } else {
+                    self.ramp[shade_index(row, col)]
                 };
             }
         }
@@ -260,5 +303,26 @@ mod tests {
         assert_eq!(canvas.pixels()[20 * 32 + 25], 0x0012_3456);
         s.erase(&mut canvas);
         assert!(canvas.pixels().iter().all(|&p| p == 0x0012_3456));
+    }
+
+    #[test]
+    fn body_fades_from_fill_to_tip() {
+        let ramp = shade_ramp(FILL, TIP);
+        assert_eq!(ramp[0], FILL);
+        assert_eq!(ramp[SHADES - 1], TIP);
+        // Top-left of the body stays pure fill; the tail ends in the full tip colour.
+        assert_eq!(shade_index(2, 1), 0);
+        assert_eq!(shade_index(10, 1), 0);
+        assert_eq!(shade_index(16, 8), SHADES - 1);
+        // The band fades left → right.
+        assert!(shade_index(11, 1) < shade_index(11, 6));
+        // Every body pixel maps into the ramp.
+        for (row, line) in SHAPE.iter().enumerate() {
+            for (col, &b) in line.iter().enumerate() {
+                if b == b'o' {
+                    assert!(shade_index(row, col) < SHADES);
+                }
+            }
+        }
     }
 }

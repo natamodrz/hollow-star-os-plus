@@ -131,7 +131,7 @@ pub fn map(c: u32) -> u32 {
 pub fn cursor_colors(style: u8) -> (u32, u32, u32) {
     let s = scheme();
     match style {
-        // Default: white arrow; only its bottom band and tail follow the colour scheme.
+        // Default: white arrow fading diagonally into the scheme colour towards the tail.
         1 => (0x0005_0811, s.primary, s.light),
         2 => (0x00F4_F1E8, 0x0010_141C, s.primary),
         3 => (0x0005_0811, 0x005C_E1E6, 0x00F4_F1E8),

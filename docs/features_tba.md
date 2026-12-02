@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.14-rc.4`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.15-rc.4`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -100,6 +100,8 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
   - ✅ Kursor „Biały + akcent”: kolor systemu ma dolny pas i „ogonek” strzałki zamiast 3 pikseli przy czubku.
   - ✅ **Klawisz SUPER (Win) otwiera Start.** `drv-kbd` wysyła `KeyCode::Super = 27` po puszczeniu samego klawisza GUI (bez innych klawiszy, jak w Windows). Na pulpicie przełącza okno Start, a w aplikacji kończy sesję i uruchamia Launcher od razu z otwartym Start (argument `1`).
   - ✅ **Ustawienia → Diagnostyka systemu**: zakładki Przegląd (dawne Sys Info), Urządzenia USB (log `drv-kbd`), Pamięć masowa (paski zajętości, układ karty SD) i Jądro (`/proc`). `Esc` wraca do Ustawień. Sys Info zniknęło z Launchera i Docka (przypięcia migrują przez `pins_v=2` w `os.cfg`), a „Diagnostyka USB” z menu `★`. Panel USB nadal pojawia się sam, gdy nie wykryto klawiatury.
+- **Postęp `v0.7.15-rc.4` (`2026-12-02`, zmiana `PATCH`, prośba użytkownika):**
+  - ✅ Kursor z cieniowaniem: wnętrze strzałki przechodzi ukośnie (9 odcieni, od `row + col > 12`) od koloru wypełnienia (biały) do koloru akcentu, aż do pełnego koloru na „ogonku”. Rampa liczy się raz w `CursorSprite::set_colors`, więc rysowanie kosztuje tyle samo co wcześniej. Dotyczy wszystkich 4 stylów kursora (wypełnienie → kolor czubka).
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 
