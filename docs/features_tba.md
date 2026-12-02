@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.16-rc.4`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.17-rc.4`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -104,6 +104,10 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
   - ✅ Kursor z cieniowaniem: wnętrze strzałki przechodzi ukośnie (9 odcieni, od `row + col > 12`) od koloru wypełnienia (biały) do koloru akcentu, aż do pełnego koloru na „ogonku”. Rampa liczy się raz w `CursorSprite::set_colors`, więc rysowanie kosztuje tyle samo co wcześniej. Dotyczy wszystkich 4 stylów kursora (wypełnienie → kolor czubka).
 - **Postęp `v0.7.16-rc.4` (`2026-12-02`, zmiana `PATCH`, prośba użytkownika):**
   - ✅ Usunięto zakładkę „Zasilanie / Power” z menu aplikacji w Topbarze (Hollow Star, Terminal, Setup, Hello). Uruchom ponownie, Wyłącz i Wróć na Pulpit są tylko w menu `★`, żeby nie dublować opcji.
+- **Postęp `v0.7.17-rc.4` (`2026-12-02`, zmiana `PATCH`, zgłoszenie użytkownika — `/user` nie rozszerzał się na RPi):**
+  - ✅ **Przyczyna:** `drv-sd` źle czytał `C_SIZE` z CSD v2 (karty SDHC/SDXC, czyli każda > 2 GB). Kontroler SDHCI obcina bajt CRC z odpowiedzi 136-bit, a kod brał bity przesunięte o 8, więc karta wyglądała na ~256× mniejszą niż `/user` i rozszerzanie było pomijane. W QEMU testy przechodziły, bo obraz ≤ 2 GiB jest emulowany jako SDSC (CSD v1, liczony poprawnie). Dekoder przeniesiony do `delta_abi::sd::csd_capacity_sectors` z testami hosta (SDSC 2 GB, SDHC 32 GB, SDXC). Zweryfikowane w QEMU na obrazie 4 GiB (SDHC): 61 MiB → cała karta, restart, drugi start „no growth needed”.
+  - ✅ `drv-sd` loguje pojemność karty, a kompozytor przy każdym starcie na RPi loguje decyzję („SD card N MiB, /user ends at M MiB -> growing / no growth needed”).
+  - ✅ **Diagnostyka → zakładka „Karta SD” (klawisz `4`):** werdykt (OK / nie rozszerzony / DeltaFS mniejszy niż partycja / brak CSD), zapis ostatniego rozszerzenia (`os.cfg`: `grow_st`, `grow_from`, `grow_to`), typ karty (SDSC / SDHC-SDXC, wersja CSD), proporcjonalna mapa całej karty oraz tabela partycji (początek, rozmiar, zajętość systemu plików) z wierszem „Nieprzydzielone”. Nowy komunikat ABI `MSG_VFS_SD_LAYOUT = 0x30A` (`SdLayoutPacket`, `SdPartEntry`, `sd_role`), wyłącznie addytywny.
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 

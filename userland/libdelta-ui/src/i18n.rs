@@ -42,7 +42,19 @@ pub struct OsConfig {
     pub accent: u8,
     /// Mouse cursor colour index (`theme::CURSOR_STYLES`, `0` = system accent).
     pub cursor: u8,
+    /// Last automatic `/user` growth: [`GROW_NONE`], [`GROW_OK`] or [`GROW_FAILED`].
+    pub grow_state: u8,
+    /// `/user` partition size in MiB before / after the last growth.
+    pub grow_from_mib: u32,
+    pub grow_to_mib: u32,
 }
+
+/// `os.cfg` `grow_st=`: `/user` was never grown automatically.
+pub const GROW_NONE: u8 = 0;
+/// `/user` was grown to the end of the SD card.
+pub const GROW_OK: u8 = 1;
+/// The last growth attempt failed (the system kept the old size).
+pub const GROW_FAILED: u8 = 2;
 
 /// Maximum frosted blur strength (box-blur radius in pixels).
 pub const BLUR_MAX: u8 = 8;
@@ -71,6 +83,9 @@ impl OsConfig {
             blur: BLUR_DEFAULT,
             accent: 0,
             cursor: 0,
+            grow_state: GROW_NONE,
+            grow_from_mib: 0,
+            grow_to_mib: 0,
         }
     }
 
@@ -120,6 +135,9 @@ impl OsConfig {
                             .min(u32::from(crate::theme::CURSOR_STYLE_COUNT - 1))
                             as u8;
                     }
+                    "grow_st" => self.grow_state = parse_u32(v.trim()).min(2) as u8,
+                    "grow_from" => self.grow_from_mib = parse_u32(v.trim()),
+                    "grow_to" => self.grow_to_mib = parse_u32(v.trim()),
                     _ => {}
                 }
             }
@@ -186,6 +204,14 @@ impl OsConfig {
         fmt.u32(u32::from(self.accent));
         fmt.str("\ncursor=");
         fmt.u32(u32::from(self.cursor));
+        if self.grow_state != GROW_NONE {
+            fmt.str("\ngrow_st=");
+            fmt.u32(u32::from(self.grow_state));
+            fmt.str("\ngrow_from=");
+            fmt.u32(self.grow_from_mib);
+            fmt.str("\ngrow_to=");
+            fmt.u32(self.grow_to_mib);
+        }
         fmt.str("\n");
         let _ = libdelta::vfs_write_file(vfs, "/user/config/os.cfg", fmt.as_bytes());
     }

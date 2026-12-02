@@ -11,7 +11,9 @@ use core::ptr::{read_volatile, write_volatile};
 
 use libdelta::delta_abi::{
     IpcMessage, MSG_IRQ_NOTIFY, MSG_SD_ACK, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SVC_SD,
-    SdIoPacket, errno, pack_msg, unpack_msg,
+    SdIoPacket, errno, pack_msg,
+    sd::{SD_INFO_CSD_OK, SD_INFO_CSD_VERSION_SHIFT, SD_INFO_HIGH_CAPACITY, csd_capacity_sectors},
+    unpack_msg,
 };
 
 const BLKSIZECNT: usize = 0x04;
@@ -64,6 +66,8 @@ struct EmmcDriver {
     is_sdhc: bool,
     rca: u32,
     total_sectors: u64,
+    /// `MSG_SD_INFO` flags (`SD_INFO_*`).
+    info_flags: u64,
 }
 
 impl EmmcDriver {
@@ -75,6 +79,7 @@ impl EmmcDriver {
             is_sdhc: false,
             rca: 0,
             total_sectors: 0,
+            info_flags: 0,
         }
     }
 
@@ -237,6 +242,9 @@ impl EmmcDriver {
             return Err(errno::EIO);
         }
         self.is_sdhc = (ocr & (1 << 30)) != 0;
+        if self.is_sdhc {
+            self.info_flags |= SD_INFO_HIGH_CAPACITY;
+        }
 
         // CMD2: ALL_SEND_CID (136-bit response)
         self.send_cmd(make_cmd(2, CMD_RSPNS_136 | CMD_CRCCHK_EN), 0)?;
@@ -251,20 +259,20 @@ impl EmmcDriver {
             .send_cmd(make_cmd(9, CMD_RSPNS_136 | CMD_CRCCHK_EN), self.rca)
             .is_ok()
         {
-            let r1 = u64::from(self.read(RESP1));
-            let r2 = u64::from(self.read(RESP2));
-            let r3 = u64::from(self.read(RESP3));
-            let csd_struct = (r3 >> 22) & 0x3;
-            self.total_sectors = if csd_struct == 1 {
-                let c_size = ((r2 & 0x3F) << 16) | (r1 >> 16);
-                (c_size + 1) * 1024
-            } else {
-                let read_bl_len = (r2 >> 8) & 0xF;
-                let c_size = ((r2 & 0x3) << 10) | ((r1 >> 22) & 0x3FF);
-                let c_size_mult = (r1 >> 7) & 0x7;
-                let blocknr = (c_size + 1) << (c_size_mult + 2);
-                (blocknr << read_bl_len) / 512
-            };
+            // The controller strips the CRC byte: RESP0..3 = CSD[127:8] >> 8 (see `sd.rs`).
+            let resp = [
+                self.read(RESP0),
+                self.read(RESP1),
+                self.read(RESP2),
+                self.read(RESP3),
+            ];
+            let (sectors, structure) = csd_capacity_sectors(resp);
+            self.total_sectors = sectors;
+            if sectors > 0 {
+                // Keep `SD_INFO_HIGH_CAPACITY` (set from the ACMD41 OCR above).
+                self.info_flags |=
+                    SD_INFO_CSD_OK | (u64::from(structure) << SD_INFO_CSD_VERSION_SHIFT);
+            }
         }
 
         // CMD7: SELECT_CARD
@@ -346,6 +354,38 @@ impl EmmcDriver {
     }
 }
 
+/// Logs `[el0/drv-sd] card capacity: <MiB> MiB (<sectors> sectors)`.
+fn print_capacity(sectors: u64) {
+    let mut buf = [0u8; 80];
+    let mut n = 0;
+    let mut push = |bytes: &[u8]| {
+        let k = bytes.len().min(buf.len() - n);
+        buf[n..n + k].copy_from_slice(&bytes[..k]);
+        n += k;
+    };
+    let mut dec = [0u8; 20];
+    push(b"[el0/drv-sd] card capacity: ");
+    push(fmt_dec(sectors / 2048, &mut dec));
+    push(b" MiB (");
+    push(fmt_dec(sectors, &mut dec));
+    push(b" sectors)\n");
+    libdelta::print(core::str::from_utf8(&buf[..n]).unwrap_or("[el0/drv-sd] card capacity: ?\n"));
+}
+
+/// Formats `v` in decimal into the tail of `out`.
+fn fmt_dec(mut v: u64, out: &mut [u8; 20]) -> &[u8] {
+    let mut i = out.len();
+    loop {
+        i -= 1;
+        out[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    &out[i..]
+}
+
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let Ok(mmio) = libdelta::sd_mmio_info() else {
@@ -374,6 +414,7 @@ fn delta_main() -> usize {
     } else {
         libdelta::print("[el0/drv-sd] EMMC SDSC driver online (EL0, svc.sd)\n");
     }
+    print_capacity(sd.total_sectors);
 
     let mut msg = IpcMessage::new(0);
     loop {
@@ -390,6 +431,7 @@ fn delta_main() -> usize {
             MSG_SD_INFO => {
                 pkt.lba = sd.total_sectors;
                 pkt.count = 512;
+                pkt.shm_id = sd.info_flags;
                 0
             }
             MSG_SD_READ => handle_io(&sd, &pkt, false),

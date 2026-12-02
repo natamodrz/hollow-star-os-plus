@@ -2,27 +2,38 @@
 //!
 //! - **Overview**: board, CPU, memory, SoC temperature, uptime, wireless, packages.
 //! - **USB devices**: the `drv-kbd` enumeration log (`MSG_KBD_DIAG`) and bound keyboard/pointer.
-//! - **Storage**: mounted filesystems with usage bars and the SD card layout (`/user` growth).
+//! - **Storage**: mounted filesystems with usage bars.
+//! - **SD card**: whether `/user` was grown correctly, a map of the whole card and every MBR
+//!   partition with its size (`MSG_VFS_SD_LAYOUT`).
 //! - **Kernel**: `/proc/version`, `/proc/mounts`, `/proc/partitions`, Mach `.dkex` / `.dylib`.
 
+use libdelta_ui::delta_abi::sd::{
+    SD_INFO_CSD_OK, SD_INFO_CSD_VERSION_SHIFT, SD_INFO_HIGH_CAPACITY,
+};
 use libdelta_ui::delta_abi::{
     IpcMessage, KBD_DIAG_KEYBOARD, KBD_DIAG_POINTER, KbdDiagPacket, MSG_KBD_ACK, MSG_KBD_DIAG,
-    SVC_KBD, SysCaps, VfsPartitionStat, pack_msg, unpack_msg,
+    SVC_KBD, SdLayoutPacket, SdPartEntry, SysCaps, VfsPartitionStat, pack_msg, sd_role, unpack_msg,
 };
 use libdelta_ui::gfx::{
     ACCENT, ACCENT_AMBER, ACCENT_YELLOW, APP_W, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL, TEXT,
     WARN_RED,
 };
-use libdelta_ui::{BufWriter, Lang, Rect, tr, wireless_enabled};
+use libdelta_ui::i18n::{GROW_FAILED, GROW_OK};
+use libdelta_ui::{BufWriter, Lang, OsConfig, Rect, measure_ubuntu, tr, wireless_enabled};
 
 use crate::{draw_button, panel};
 
-pub const TAB_COUNT: u8 = 4;
+pub const TAB_COUNT: u8 = 5;
+/// Unpartitioned space at which `/user` is grown at boot (matches the compositor).
+const GROW_MIN_FREE_SECTORS: u64 = 64 * 2048;
+/// Map colours: `/system` (violet) and unpartitioned space; `/boot` = cyan, `/user` = accent.
+const SYSTEM_COL: u32 = 0x009D_6BFF;
+const FREE_COL: u32 = 0x0026_2E40;
 const USB_LINES: usize = 24;
 const PROC_MAX: usize = 640;
 
 const TAB_Y: i32 = 58;
-const TAB_W: i32 = 146;
+const TAB_W: i32 = 116;
 const TAB_H: i32 = 24;
 const CONTENT: Rect = Rect::new(16, 88, (APP_W - 32) as i32, 296);
 pub const BTN_BACK: Rect = Rect::new(16, 392, 190, 28);
@@ -35,8 +46,9 @@ fn tab_rect(i: u8) -> Rect {
 fn tab_label(i: u8, lang: Lang) -> &'static str {
     match i {
         0 => tr(lang, "Overview", "Przeglad"),
-        1 => tr(lang, "USB devices", "Urzadzenia USB"),
-        2 => tr(lang, "Storage", "Pamiec masowa"),
+        1 => tr(lang, "USB", "USB"),
+        2 => tr(lang, "Storage", "Pamiec"),
+        3 => tr(lang, "SD card", "Karta SD"),
         _ => tr(lang, "Kernel", "Jadro"),
     }
 }
@@ -63,6 +75,10 @@ pub struct Diagnostics {
     stat_count: usize,
     card_sectors: u64,
     user_end: u64,
+    layout: Option<SdLayoutPacket>,
+    grow_state: u8,
+    grow_from_mib: u32,
+    grow_to_mib: u32,
 }
 
 impl Diagnostics {
@@ -81,6 +97,10 @@ impl Diagnostics {
             stat_count: 0,
             card_sectors: 0,
             user_end: 0,
+            layout: None,
+            grow_state: 0,
+            grow_from_mib: 0,
+            grow_to_mib: 0,
         }
     }
 
@@ -91,6 +111,12 @@ impl Diagnostics {
         let (card, end) = libdelta::vfs_user_grow_info(vfs).unwrap_or((0, 0));
         self.card_sectors = card;
         self.user_end = end;
+        self.layout = libdelta::vfs_sd_layout(vfs).ok();
+        let mut cfg = OsConfig::defaults();
+        cfg.load_from_vfs(vfs);
+        self.grow_state = cfg.grow_state;
+        self.grow_from_mib = cfg.grow_from_mib;
+        self.grow_to_mib = cfg.grow_to_mib;
 
         self.proc_len = 0;
         for (title, path) in [
@@ -172,6 +198,7 @@ impl Diagnostics {
             0 => render_overview(c, lang, ov),
             1 => self.render_usb(c, lang),
             2 => self.render_storage(c, lang),
+            3 => self.render_sd_card(c, lang),
             _ => self.render_kernel(c, lang),
         }
         draw_button(
@@ -260,36 +287,266 @@ impl Diagnostics {
             y += 30;
         }
         y += 8;
-        c.draw_text(x, y, tr(lang, "SD card", "Karta SD"), ACCENT);
-        y += 22;
-        let mib = |s: u64| (s / 2048) as u32;
-        let mut s = [0u8; 96];
-        let mut w = BufWriter::new(&mut s);
-        w.str(tr(lang, "Capacity: ", "Pojemnosc: "));
-        w.u32(mib(self.card_sectors));
-        w.str(tr(
-            lang,
-            " MiB   /user ends at ",
-            " MiB   /user konczy sie na ",
-        ));
-        w.u32(mib(self.user_end));
-        w.str(" MiB");
-        c.draw_text(x, y, w.as_str(), TEXT);
-        y += 22;
-        let free = self.card_sectors.saturating_sub(self.user_end);
-        let mut s2 = [0u8; 96];
-        let mut w2 = BufWriter::new(&mut s2);
-        w2.str(tr(lang, "Unpartitioned: ", "Nieprzydzielone: "));
-        w2.u32(mib(free));
-        w2.str(" MiB");
-        if free >= 64 * 2048 {
-            w2.str(tr(
+        c.draw_text(
+            x,
+            y,
+            tr(
                 lang,
-                "  (grown on next boot)",
-                "  (powiekszenie przy starcie)",
-            ));
+                "SD card layout and /user growth: see the \"SD card\" tab [4].",
+                "Uklad karty SD i rozszerzanie /user: zakladka \"Karta SD\" [4].",
+            ),
+            MUTED,
+        );
+    }
+
+    /// `/statfs` entry for `mount`, if mounted.
+    fn stat_for(&self, mount: &str) -> Option<&VfsPartitionStat> {
+        self.stats[..self.stat_count]
+            .iter()
+            .find(|st| &st.mount[..usize::from(st.mount_len)] == mount.as_bytes())
+    }
+
+    fn render_sd_card(&self, c: &mut Canvas, lang: Lang) {
+        let x = CONTENT.x + 16;
+        let w = CONTENT.w - 32;
+        let mut y = CONTENT.y + 12;
+        let mib = |sectors: u64| (sectors / 2048) as u32;
+
+        let Some(layout) = self.layout.filter(|l| l.card_sectors > 0) else {
+            c.draw_text(
+                x,
+                y,
+                tr(
+                    lang,
+                    "SD card size unknown (CSD not read) - /user cannot be grown.",
+                    "Nieznany rozmiar karty SD (brak CSD) - /user nie da sie rozszerzyc.",
+                ),
+                WARN_RED,
+            );
+            return;
+        };
+        let card = layout.card_sectors;
+        let user = layout.parts.iter().find(|p| p.role == sd_role::USER);
+
+        // 1. Verdict: did /user grow correctly?
+        let (verdict, col) = self.growth_verdict(lang, card, user);
+        c.draw_text(x, y, verdict.as_str(), col);
+        y += 20;
+
+        // 2. Last automatic growth (os.cfg record).
+        let mut s = [0u8; 120];
+        let mut bw = BufWriter::new(&mut s);
+        match self.grow_state {
+            GROW_OK => {
+                bw.str(tr(
+                    lang,
+                    "Last growth: /user ",
+                    "Ostatnie rozszerzenie: /user ",
+                ));
+                bw.u32(self.grow_from_mib);
+                bw.str(" -> ");
+                bw.u32(self.grow_to_mib);
+                bw.str(tr(lang, " MiB (OK)", " MiB (OK)"));
+            }
+            GROW_FAILED => {
+                bw.str(tr(
+                    lang,
+                    "Last growth attempt FAILED (/user kept ",
+                    "Ostatnia proba rozszerzenia NIEUDANA (/user ma ",
+                ));
+                bw.u32(self.grow_to_mib);
+                bw.str(" MiB)");
+            }
+            _ => bw.str(tr(
+                lang,
+                "No automatic growth recorded yet.",
+                "Brak zapisu automatycznego rozszerzenia.",
+            )),
         }
-        c.draw_text(x, y, w2.as_str(), MUTED);
+        let rec_col = match self.grow_state {
+            GROW_OK => OK_GREEN,
+            GROW_FAILED => WARN_RED,
+            _ => MUTED,
+        };
+        c.draw_text(x, y, bw.as_str(), rec_col);
+        y += 20;
+
+        // 3. Card summary.
+        let mut s = [0u8; 120];
+        let mut bw = BufWriter::new(&mut s);
+        bw.str(tr(lang, "Card: ", "Karta: "));
+        bw.u32(mib(card));
+        bw.str(" MiB  (");
+        let flags = u64::from(layout.card_flags);
+        bw.str(if flags & SD_INFO_HIGH_CAPACITY != 0 {
+            "SDHC/SDXC"
+        } else {
+            "SDSC"
+        });
+        if flags & SD_INFO_CSD_OK != 0 {
+            bw.str(", CSD v");
+            bw.u32(((flags >> SD_INFO_CSD_VERSION_SHIFT) & 0xFF) as u32 + 1);
+        }
+        bw.str(")");
+        c.draw_text(x, y, bw.as_str(), TEXT);
+        y += 24;
+
+        // 4. Map of the whole card.
+        draw_card_map(c, x, y, w, 26, card, &layout.parts);
+        y += 30;
+        c.draw_text(x, y, "0", MUTED);
+        let mut s = [0u8; 32];
+        let mut bw = BufWriter::new(&mut s);
+        bw.u32(mib(card));
+        bw.str(" MiB");
+        c.draw_text_right(x + w, y, bw.as_str(), MUTED);
+        y += 22;
+
+        // 5. Partition table.
+        let cols = [x, x + 128, x + 236, x + 330, x + 430];
+        let head = [
+            tr(lang, "Partition", "Partycja"),
+            tr(lang, "Type", "Typ"),
+            tr(lang, "Start", "Poczatek"),
+            tr(lang, "Size", "Rozmiar"),
+            tr(lang, "Used / FS (MiB)", "Uzyte / FS (MiB)"),
+        ];
+        for (cx, h) in cols.iter().zip(head) {
+            c.draw_text(*cx, y, h, ACCENT);
+        }
+        y += 18;
+        c.fill_rect(x, y - 3, w, 1, BORDER);
+        let mut last_end = 0u64;
+        for (i, p) in layout.parts.iter().enumerate() {
+            if p.sectors == 0 {
+                continue;
+            }
+            last_end = last_end.max(u64::from(p.start_lba) + u64::from(p.sectors));
+            c.fill_rect(x, y + 3, 10, 10, part_color(p.role));
+            let mut s = [0u8; 32];
+            let mut bw = BufWriter::new(&mut s);
+            bw.str("p");
+            bw.u32(i as u32 + 1);
+            bw.str(" ");
+            bw.str(role_mount(p.role));
+            c.draw_text(cols[0] + 16, y, bw.as_str(), TEXT);
+            let mut s = [0u8; 32];
+            let mut bw = BufWriter::new(&mut s);
+            bw.str(type_name(p.part_type));
+            bw.str(" 0x");
+            bw.str(hex2(p.part_type).as_str());
+            c.draw_text(cols[1], y, bw.as_str(), MUTED);
+            let mut s = [0u8; 24];
+            let mut bw = BufWriter::new(&mut s);
+            bw.u32(p.start_lba / 2048);
+            bw.str(" MiB");
+            c.draw_text(cols[2], y, bw.as_str(), MUTED);
+            let mut s = [0u8; 24];
+            let mut bw = BufWriter::new(&mut s);
+            bw.u32(p.sectors / 2048);
+            bw.str(" MiB");
+            c.draw_text(cols[3], y, bw.as_str(), TEXT);
+            if let Some(st) = self.stat_for(role_mount(p.role)) {
+                let used = st.total_bytes.saturating_sub(st.free_bytes);
+                let mut s = [0u8; 32];
+                let mut bw = BufWriter::new(&mut s);
+                bw.u32((used / (1024 * 1024)) as u32);
+                bw.str(" / ");
+                bw.u32((st.total_bytes / (1024 * 1024)) as u32);
+                c.draw_text(cols[4], y, bw.as_str(), MUTED);
+            }
+            y += 18;
+        }
+        let free = card.saturating_sub(last_end);
+        c.fill_rect(x, y + 3, 10, 10, FREE_COL);
+        c.draw_rect(x, y + 3, 10, 10, MUTED);
+        c.draw_text(
+            cols[0] + 16,
+            y,
+            tr(lang, "Unpartitioned", "Nieprzydzielone"),
+            TEXT,
+        );
+        let mut s = [0u8; 24];
+        let mut bw = BufWriter::new(&mut s);
+        bw.u32(mib(last_end));
+        bw.str(" MiB");
+        c.draw_text(cols[2], y, bw.as_str(), MUTED);
+        let mut s = [0u8; 24];
+        let mut bw = BufWriter::new(&mut s);
+        bw.u32(mib(free));
+        bw.str(" MiB");
+        c.draw_text(
+            cols[3],
+            y,
+            bw.as_str(),
+            if free >= GROW_MIN_FREE_SECTORS {
+                ACCENT_AMBER
+            } else {
+                TEXT
+            },
+        );
+    }
+
+    /// One-line answer to "did /user grow to the whole card?" and its colour.
+    fn growth_verdict(
+        &self,
+        lang: Lang,
+        card: u64,
+        user: Option<&SdPartEntry>,
+    ) -> (VerdictLine, u32) {
+        let mut v = VerdictLine::new();
+        let Some(user) = user else {
+            v.push(tr(
+                lang,
+                "No /user partition found.",
+                "Nie znaleziono partycji /user.",
+            ));
+            return (v, WARN_RED);
+        };
+        let end = u64::from(user.start_lba) + u64::from(user.sectors);
+        let free = card.saturating_sub(end);
+        let part_mib = user.sectors / 2048;
+        let fs_mib = self
+            .stat_for("/user")
+            .map_or(0, |st| (st.total_bytes / (1024 * 1024)) as u32);
+        if free >= GROW_MIN_FREE_SECTORS {
+            v.push(tr(lang, "/user NOT grown: ", "/user NIE rozszerzony: "));
+            v.num((free / 2048) as u32);
+            v.push(tr(
+                lang,
+                " MiB free - grows on next boot",
+                " MiB wolne - nastapi przy starcie",
+            ));
+            return (
+                v,
+                if self.grow_state == GROW_FAILED {
+                    WARN_RED
+                } else {
+                    ACCENT_AMBER
+                },
+            );
+        }
+        // The filesystem must fill its partition too (allow DeltaFS block rounding).
+        if fs_mib + 1 < part_mib {
+            v.push(tr(
+                lang,
+                "Partition grown, but DeltaFS has only ",
+                "Partycja powiekszona, ale DeltaFS ma tylko ",
+            ));
+            v.num(fs_mib);
+            v.push(" / ");
+            v.num(part_mib);
+            v.push(" MiB");
+            return (v, WARN_RED);
+        }
+        v.push(tr(
+            lang,
+            "OK: /user uses the whole SD card (",
+            "OK: /user zajmuje cala karte SD (",
+        ));
+        v.num(part_mib);
+        v.push(" MiB)");
+        (v, OK_GREEN)
     }
 
     fn render_kernel(&self, c: &mut Canvas, _lang: Lang) {
@@ -399,4 +656,105 @@ fn query_usb_diag(kbd: usize, line: u8) -> Option<KbdDiagPacket> {
         return None;
     }
     unpack_msg::<KbdDiagPacket>(&reply)
+}
+
+/// Small owned text line (the verdict outlives its `BufWriter`).
+struct VerdictLine {
+    buf: [u8; 112],
+    len: usize,
+}
+
+impl VerdictLine {
+    fn new() -> Self {
+        Self {
+            buf: [0; 112],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, s: &str) {
+        let n = s.len().min(self.buf.len() - self.len);
+        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+    }
+
+    fn num(&mut self, v: u32) {
+        let mut tmp = [0u8; 12];
+        let mut w = BufWriter::new(&mut tmp);
+        w.u32(v);
+        let n = w.as_bytes().len();
+        let mut digits = [0u8; 12];
+        digits[..n].copy_from_slice(w.as_bytes());
+        self.push(core::str::from_utf8(&digits[..n]).unwrap_or("?"));
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+fn hex2(v: u8) -> VerdictLine {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut l = VerdictLine::new();
+    let b = [HEX[usize::from(v >> 4)], HEX[usize::from(v & 0xF)]];
+    l.push(core::str::from_utf8(&b).unwrap_or("??"));
+    l
+}
+
+fn role_mount(role: u8) -> &'static str {
+    match role {
+        sd_role::BOOT => "/boot",
+        sd_role::SYSTEM => "/system",
+        sd_role::USER => "/user",
+        sd_role::EXT2 => "/ext2",
+        _ => "-",
+    }
+}
+
+fn part_color(role: u8) -> u32 {
+    match role {
+        sd_role::BOOT => CYAN,
+        sd_role::SYSTEM => SYSTEM_COL,
+        sd_role::USER => ACCENT_YELLOW,
+        _ => MUTED,
+    }
+}
+
+fn type_name(t: u8) -> &'static str {
+    match t {
+        0x0B | 0x0C => "FAT32",
+        0xDF => "DeltaFS",
+        0x83 => "Linux",
+        _ => "?",
+    }
+}
+
+/// Proportional bar of the whole card: one segment per partition (at least 4 px wide so tiny
+/// partitions stay visible), unpartitioned space in the background colour.
+fn draw_card_map(
+    c: &mut Canvas,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    card: u64,
+    parts: &[SdPartEntry; 4],
+) {
+    c.fill_rect(x, y, w, h, FREE_COL);
+    let to_x = |lba: u64| x + (i64::from(w) * lba.min(card) as i64 / card.max(1) as i64) as i32;
+    let mut min_x = x;
+    for p in parts.iter().filter(|p| p.sectors > 0) {
+        let start = u64::from(p.start_lba);
+        let x0 = to_x(start).max(min_x);
+        let x1 = to_x(start + u64::from(p.sectors)).max(x0 + 4).min(x + w);
+        let col = part_color(p.role);
+        c.fill_rect(x0, y, x1 - x0, h, col);
+        c.fill_rect(x1 - 1, y, 1, h, PANEL);
+        let label = role_mount(p.role);
+        if x1 - x0 > measure_ubuntu(label, 1) + 10 {
+            c.draw_text(x0 + 6, y + (h - 14) / 2, label, PANEL);
+        }
+        min_x = x1;
+    }
+    c.draw_rect(x, y, w, h, BORDER);
 }

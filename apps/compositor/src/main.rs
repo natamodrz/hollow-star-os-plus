@@ -728,14 +728,36 @@ impl CompositorState {
     /// [`GROW_MIN_FREE_SECTORS`] unpartitioned after `/user` (an image flashed onto a bigger
     /// card), grow the partition and its DeltaFS volume to the end of the card in steps with a
     /// progress bar on the boot screen, then reboot. Any error leaves the old size and boots on.
-    fn maybe_grow_user_partition(&self, c: &mut Canvas, vfs: usize, uart: usize) {
+    /// Records the last `/user` growth (`os.cfg` `grow_st` / `grow_from` / `grow_to`) for
+    /// Settings > System Diagnostics.
+    fn record_growth(&mut self, vfs: usize, state: u8, from_mib: u32) {
+        self.cfg.grow_state = state;
+        self.cfg.grow_from_mib = from_mib;
+        self.cfg.grow_to_mib = user_partition_mib(vfs);
+        self.cfg.save_to_vfs(vfs);
+    }
+
+    fn maybe_grow_user_partition(&mut self, c: &mut Canvas, vfs: usize, uart: usize) {
         if !self.caps.board_name_str().contains("Raspberry Pi") {
             return;
         }
         let Ok((card, end)) = libdelta::vfs_user_grow_info(vfs) else {
             return;
         };
-        if end == 0 || card <= end || card - end < GROW_MIN_FREE_SECTORS {
+        let grow = end != 0 && card > end && card - end >= GROW_MIN_FREE_SECTORS;
+        let mut line = [0u8; 120];
+        let mut w = libdelta_ui::BufWriter::new(&mut line);
+        w.str("[el0/compositor] SD card ");
+        w.u32((card / 2048) as u32);
+        w.str(" MiB, /user ends at ");
+        w.u32((end / 2048) as u32);
+        w.str(if grow {
+            " MiB -> growing /user\n"
+        } else {
+            " MiB -> no growth needed\n"
+        });
+        libdelta::print_via(uart, w.as_str());
+        if !grow {
             return;
         }
         libdelta::print_via(
@@ -745,6 +767,7 @@ impl CompositorState {
         let lang = self.cfg.lang;
         let mib = |sectors: u64| (sectors / 2048) as u32;
         let (start_mib, card_mib) = (mib(end), mib(card));
+        let user_before_mib = user_partition_mib(vfs);
         for step in 0..=GROW_STEPS {
             let done = u64::from(step);
             let target = end + (card - end) * done / u64::from(GROW_STEPS);
@@ -762,6 +785,7 @@ impl CompositorState {
                     true,
                 );
                 libdelta::print_via(uart, "[el0/compositor] /user growth failed\n");
+                self.record_growth(vfs, libdelta_ui::i18n::GROW_FAILED, user_before_mib);
                 sleep_ms(2_500);
                 return;
             }
@@ -790,6 +814,7 @@ impl CompositorState {
             card_mib,
             false,
         );
+        self.record_growth(vfs, libdelta_ui::i18n::GROW_OK, user_before_mib);
         libdelta::print_via(uart, "[el0/compositor] /user grown; rebooting\n");
         sleep_ms(1_200);
         libdelta::reboot();
@@ -1937,4 +1962,14 @@ fn copy_path(dst: &mut [u8; 64], path: &str) -> usize {
     let n = path.len().min(dst.len());
     dst[..n].copy_from_slice(&path.as_bytes()[..n]);
     n
+}
+
+/// Size of the `/user` MBR partition in MiB (`0` if unknown).
+fn user_partition_mib(vfs: usize) -> u32 {
+    libdelta::vfs_sd_layout(vfs).map_or(0, |l| {
+        l.parts
+            .iter()
+            .find(|p| p.role == libdelta_ui::delta_abi::sd_role::USER)
+            .map_or(0, |p| p.sectors / 2048)
+    })
 }

@@ -537,7 +537,7 @@ fn delta_main() -> usize {
                     refresh_diagnostics(&mut app);
                     dirty = true;
                 }
-                KeyCode::Char if (b'1'..=b'4').contains(&ch) => {
+                KeyCode::Char if (b'1'..=b'5').contains(&ch) => {
                     app.diag.tab = ch - b'1';
                     dirty = true;
                 }

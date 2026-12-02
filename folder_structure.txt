@@ -35,7 +35,8 @@ hollow-star-os-plus/
 ├── fs/                       # Serwer VFS + systemy plików (MBR, FAT32/VFAT, DeltaFS WAL, ext2, /dev, /proc)
 ├── userland/
 │   ├── delta-abi/            # Współdzielone numery syscalli (w tym Mach VmAllocate=50, VmProtect=51) i IPC/Shm (no_std)
-│   │   └── src/hid.rs        # Parser HID Report Descriptor + dekoder Boot Mouse (PointerPacket, testy hosta)
+│   │   ├── src/hid.rs        # Parser HID Report Descriptor + dekoder Boot Mouse (PointerPacket, testy hosta)
+│   │   └── src/sd.rs         # Dekoder pojemnosci z CSD (SDSC v1 / SDHC-SDXC v2) + flagi MSG_SD_INFO (testy hosta)
 │   ├── libdelta/             # Syscalle (svc #0), IPC, Shm, VFS API, linker dyld (.dylib) i parser Info.plist (.dkex)
 │   ├── dylibs/               # Współdzielone biblioteki dynamiczne ET_DYN ELF64 (libdelta_kit.dylib -> /system/lib/)
 │   ├── libdelta-ui/          # Współdzielona biblioteka UI: zaokrąglenia/blur/animacje (`fx.rs`), logo Bezier, Ubuntu + Monospace 8x14, kursor myszy (`cursor.rs`), tapeta/suwak/hit-test (`widgets.rs`), edycja tekstu z kursorem i zaznaczeniem (`textedit.rs`), schematy kolorów akcentu i kolory kursora (`theme.rs`)

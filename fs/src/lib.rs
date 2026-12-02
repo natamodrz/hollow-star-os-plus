@@ -13,7 +13,7 @@ use block::{BlockDevice, FsError, PartitionSlice, SECTOR_SIZE};
 use deltafs::{DELTAFS_BLOCK_SIZE, DeltaFsVolume, ROLE_SYSTEM, ROLE_USER};
 use ext2::Ext2Volume;
 use fat32::Fat32Volume;
-use libdelta::delta_abi::VfsPartitionStat;
+use libdelta::delta_abi::{SdPartEntry, VfsPartitionStat, sd_role};
 use mbr::MbrPartition;
 
 /// Unified Virtual Filesystem router mounting separated Boot (`/boot`), System (`/system`),
@@ -323,6 +323,35 @@ impl VfsRouter {
         idx
     }
 
+    /// The four primary MBR slots of `dev`, each tagged with the role it is mounted as.
+    pub fn sd_layout<B: BlockDevice>(&self, dev: &mut B) -> Result<[SdPartEntry; 4], FsError> {
+        let parts = mbr::read_mbr(dev)?;
+        let slot_of = |p: Option<u8>| p.unwrap_or(u8::MAX);
+        let boot = slot_of(self.boot_part.as_ref().map(|(p, _)| p.slot_index));
+        let system = slot_of(self.system_part.as_ref().map(|(p, _)| p.slot_index));
+        let user = slot_of(self.user_part.as_ref().map(|(p, _)| p.slot_index));
+        let ext2 = slot_of(self.ext2_part.as_ref().map(|(p, _)| p.slot_index));
+        let mut out = [SdPartEntry::default(); 4];
+        for (entry, p) in out.iter_mut().zip(parts) {
+            let Some(p) = p else { continue };
+            let role = match p.slot_index {
+                s if s == boot => sd_role::BOOT,
+                s if s == system => sd_role::SYSTEM,
+                s if s == user => sd_role::USER,
+                s if s == ext2 => sd_role::EXT2,
+                _ => sd_role::OTHER,
+            };
+            *entry = SdPartEntry {
+                start_lba: p.start_lba as u32,
+                sectors: p.sector_count as u32,
+                part_type: p.part_type,
+                role,
+                _pad: [0; 2],
+            };
+        }
+        Ok(out)
+    }
+
     /// `(start LBA, sector count)` of the mounted `/user` partition.
     pub fn user_extent(&self) -> Option<(u64, u64)> {
         self.user_part
@@ -428,7 +457,7 @@ fn copy_str(out: &mut [u8], s: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockDevice, VfsRouter};
+    use super::{BlockDevice, VfsRouter, sd_role};
     use crate::block::{FsError, SECTOR_SIZE};
     use crate::deltafs::{DELTAFS_BLOCK_SIZE, ROLE_SYSTEM, ROLE_USER, crc32};
 
@@ -563,6 +592,24 @@ mod tests {
         let mut disk = build_three_part_disk();
         let mut vfs = VfsRouter::mount(&mut disk).expect("mount 3-part disk");
         assert!(vfs.has_boot() && vfs.has_system() && vfs.has_user());
+
+        let layout = vfs.sd_layout(&mut disk).unwrap();
+        let roles: Vec<u8> = layout.iter().map(|e| e.role).collect();
+        assert_eq!(
+            roles,
+            [
+                sd_role::BOOT,
+                sd_role::SYSTEM,
+                sd_role::USER,
+                sd_role::UNUSED
+            ]
+        );
+        let (ustart, ucount) = vfs.user_extent().unwrap();
+        assert_eq!(
+            (u64::from(layout[2].start_lba), u64::from(layout[2].sectors)),
+            (ustart, ucount)
+        );
+        assert_eq!(layout[2].part_type, 0xDF);
 
         vfs.mkdir(&mut disk, "/user/notes").unwrap();
         vfs.write_file(&mut disk, "/user/notes/hello.md", b"# DeltaFS!")

@@ -586,6 +586,20 @@ pub fn vfs_user_grow_info(vfs_cap: usize) -> Result<(u64, u64), isize> {
     }
 }
 
+/// Whole SD card layout (`MSG_VFS_SD_LAYOUT`): card size, card flags and the 4 MBR slots.
+pub fn vfs_sd_layout(vfs_cap: usize) -> Result<delta_abi::SdLayoutPacket, isize> {
+    let pkt = VfsPacket::for_path(b"/");
+    let req = pack_msg(delta_abi::MSG_VFS_SD_LAYOUT, &pkt);
+    let mut reply_msg = IpcMessage::new(0);
+    port_call(vfs_cap, &req, &mut reply_msg)?;
+    let layout: delta_abi::SdLayoutPacket = unpack_msg(&reply_msg).ok_or(-5isize)?;
+    if layout.status < 0 {
+        Err(layout.status as isize)
+    } else {
+        Ok(layout)
+    }
+}
+
 /// Launches an ELF executable or `<App>.hsapp/exec` bundle from VFS (`svc.vfs`).
 pub fn spawn_from_vfs(name: &str, path: &str) -> Result<usize, isize> {
     let vfs_cap = wait_for_service(SVC_VFS);

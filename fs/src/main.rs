@@ -8,9 +8,9 @@
 
 use libdelta::delta_abi::{
     IpcMessage, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, MSG_VFS_ACK, MSG_VFS_EXPAND_USER,
-    MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_STAT,
-    MSG_VFS_STATFS, MSG_VFS_USER_GROW_INFO, MSG_VFS_WRITE_FILE, SVC_SD, SVC_VFS, SdIoPacket,
-    VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
+    MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_SD_LAYOUT,
+    MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_USER_GROW_INFO, MSG_VFS_WRITE_FILE, SVC_SD, SVC_VFS,
+    SdIoPacket, SdLayoutPacket, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 use vfs_core::VfsRouter;
 use vfs_core::block::{BlockDevice, FsError, SECTOR_SIZE};
@@ -22,6 +22,8 @@ struct IpcBlockClient {
     shm_id: u64,
     shm_va: usize,
     total_sectors: u64,
+    /// `MSG_SD_INFO` flags from `drv-sd` (`delta_abi::sd::SD_INFO_*`).
+    card_flags: u64,
 }
 
 impl IpcBlockClient {
@@ -43,10 +45,10 @@ impl IpcBlockClient {
             },
         );
         let mut reply = IpcMessage::new(0);
-        let total_sectors = if libdelta::port_call(sd_cap, &req, &mut reply).is_ok() {
-            unpack_msg::<SdIoPacket>(&reply).map(|p| p.lba).unwrap_or(0)
+        let (total_sectors, card_flags) = if libdelta::port_call(sd_cap, &req, &mut reply).is_ok() {
+            unpack_msg::<SdIoPacket>(&reply).map_or((0, 0), |p| (p.lba, p.shm_id))
         } else {
-            0
+            (0, 0)
         };
 
         Ok(Self {
@@ -54,6 +56,7 @@ impl IpcBlockClient {
             shm_id,
             shm_va,
             total_sectors,
+            card_flags,
         })
     }
 }
@@ -157,6 +160,23 @@ fn delta_main() -> usize {
     loop {
         if libdelta::port_recv(port, &mut msg).is_err() {
             libdelta::yield_now();
+            continue;
+        }
+
+        if msg.tag == MSG_VFS_SD_LAYOUT {
+            let mut layout = SdLayoutPacket {
+                card_sectors: blk.total_sectors,
+                card_flags: blk.card_flags as u32,
+                ..SdLayoutPacket::default()
+            };
+            match vfs.sd_layout(&mut blk) {
+                Ok(parts) => layout.parts = parts,
+                Err(e) => layout.status = e.to_errno(),
+            }
+            if msg.reply_port != 0 {
+                let reply = pack_msg(MSG_VFS_ACK, &layout);
+                let _ = libdelta::port_reply(msg.reply_port as usize, &reply);
+            }
             continue;
         }
 

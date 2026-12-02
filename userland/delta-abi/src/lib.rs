@@ -3,6 +3,7 @@
 //! Shared Delta Kernel <-> EL0 Userspace ABI definitions.
 
 pub mod hid;
+pub mod sd;
 
 /// Service name registered by the userspace UART driver server (`drv-uart`).
 pub const SVC_UART: &str = "svc.uart";
@@ -47,6 +48,8 @@ pub const MSG_VFS_EXPAND_USER: u64 = 0x308;
 /// `/user` growth query. Reply: `offset` = SD card size in sectors, `shm_id` = end LBA
 /// (exclusive) of the `/user` partition (`0` if not mounted).
 pub const MSG_VFS_USER_GROW_INFO: u64 = 0x309;
+/// Whole-card layout for diagnostics: request is a [`VfsPacket`], reply an [`SdLayoutPacket`].
+pub const MSG_VFS_SD_LAYOUT: u64 = 0x30A;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).
@@ -483,6 +486,40 @@ impl KbdDiagPacket {
 }
 
 const _: () = assert!(core::mem::size_of::<KbdDiagPacket>() <= IPC_MAX_DATA);
+
+/// Role of an MBR slot reported in [`SdPartEntry::role`].
+pub mod sd_role {
+    pub const UNUSED: u8 = 0;
+    pub const BOOT: u8 = 1;
+    pub const SYSTEM: u8 = 2;
+    pub const USER: u8 = 3;
+    pub const EXT2: u8 = 4;
+    /// A partition the VFS did not mount.
+    pub const OTHER: u8 = 5;
+}
+
+/// One primary MBR slot (`sectors == 0` = empty slot).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SdPartEntry {
+    pub start_lba: u32,
+    pub sectors: u32,
+    pub part_type: u8,
+    pub role: u8,
+    pub _pad: [u8; 2],
+}
+
+/// Reply to `MSG_VFS_SD_LAYOUT`: card size, `MSG_SD_INFO` flags (`sd::SD_INFO_*`) and MBR slots.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SdLayoutPacket {
+    pub card_sectors: u64,
+    pub card_flags: u32,
+    pub status: i32,
+    pub parts: [SdPartEntry; 4],
+}
+
+const _: () = assert!(core::mem::size_of::<SdLayoutPacket>() <= IPC_MAX_DATA);
 
 /// Pointer button bits used by [`PointerPacket::buttons`] and [`KeyCode::PointerClick`].
 pub mod pointer_btn {
