@@ -36,6 +36,7 @@ static DRV_SD_ELF: &[u8] = include_bytes!(env!("DRV_SD_ELF"));
 static DRV_FB_ELF: &[u8] = include_bytes!(env!("DRV_FB_ELF"));
 static DRV_AUDIO_ELF: &[u8] = include_bytes!(env!("DRV_AUDIO_ELF"));
 static DRV_KBD_ELF: &[u8] = include_bytes!(env!("DRV_KBD_ELF"));
+static DRV_POWER_ELF: &[u8] = include_bytes!(env!("DRV_POWER_ELF"));
 static VFSD_ELF: &[u8] = include_bytes!(env!("VFSD_ELF"));
 static INIT_ELF: &[u8] = include_bytes!(env!("INIT_ELF"));
 
@@ -199,7 +200,7 @@ pub extern "C" fn kernel_main(dtb_ptr: usize) -> ! {
         );
         let _ = writeln!(
             out,
-            "[el0]  Starting EL0 servers (drv-uart, drv-sd, vfsd, drv-fb, drv-audio, drv-kbd, init)..."
+            "[el0]  Starting EL0 servers (drv-uart, drv-sd, vfsd, drv-fb, drv-audio, drv-kbd, drv-power, init)..."
         );
     }
     active_board.console().flush();
@@ -270,6 +271,20 @@ pub extern "C" fn kernel_main(dtb_ptr: usize) -> ! {
         },
     )
     .expect("spawn EL0 drv-kbd server");
+
+    // UPS / battery fuel gauge prober (optional hardware: only spawned when the board has an
+    // I2C header bus).
+    if let Some(i2c) = active_board.i2c_mmio_regions() {
+        let _ = proc::spawn_elf(
+            "drv-power",
+            DRV_POWER_ELF,
+            Priority::LOW,
+            DeviceCaps {
+                i2c: Some(i2c),
+                ..DeviceCaps::none()
+            },
+        );
+    }
 
     let _init_pid = proc::spawn_elf("init", INIT_ELF, Priority::NORMAL, DeviceCaps::none())
         .expect("spawn EL0 init process");

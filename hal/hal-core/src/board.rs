@@ -91,6 +91,12 @@ pub trait Board {
         None
     }
 
+    /// Returns `(i2c_controller, gpio_block)` for the HAT I2C bus (pins muxed by the driver) so
+    /// `drv-power` can probe UPS / battery fuel gauges in EL0. `None` = no such bus.
+    fn i2c_mmio_regions(&self) -> Option<(MemoryRegion, MemoryRegion)> {
+        None
+    }
+
     /// Wakes secondary CPU core `core_id` (`1..cpu_count`) to begin executing at
     /// physical address `entry_phys`.
     fn wake_secondary_core(&self, core_id: usize, entry_phys: usize) -> Result<(), SmpError>;

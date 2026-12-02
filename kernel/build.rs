@@ -34,6 +34,8 @@ fn main() {
         "drivers/drv-audio/Cargo.toml",
         "drivers/drv-kbd/src/main.rs",
         "drivers/drv-kbd/Cargo.toml",
+        "drivers/drv-power/src/main.rs",
+        "drivers/drv-power/Cargo.toml",
         "fs/src/lib.rs",
         "fs/src/main.rs",
         "fs/src/deltafs.rs",
@@ -97,6 +99,8 @@ fn main() {
             "drv-audio",
             "--package",
             "drv-kbd",
+            "--package",
+            "drv-power",
             "--package",
             "vfs-server",
             "--package",
@@ -184,6 +188,10 @@ fn main() {
     println!(
         "cargo:rustc-env=DRV_KBD_ELF={}",
         elf_dir.join("drv-kbd").display()
+    );
+    println!(
+        "cargo:rustc-env=DRV_POWER_ELF={}",
+        elf_dir.join("drv-power").display()
     );
     println!(
         "cargo:rustc-env=VFSD_ELF={}",

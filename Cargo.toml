@@ -14,6 +14,7 @@ members = [
     "drivers/drv-fb",
     "drivers/drv-audio",
     "drivers/drv-kbd",
+    "drivers/drv-power",
     "fs",
     "userland/libdelta-ui",
     "apps/hello",
@@ -26,7 +27,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.17-rc.4"
+version = "0.7.18-rc.4"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

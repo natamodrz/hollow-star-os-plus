@@ -7,6 +7,7 @@
 //!   partition with its size (`MSG_VFS_SD_LAYOUT`).
 //! - **Kernel**: `/proc/version`, `/proc/mounts`, `/proc/partitions`, Mach `.dkex` / `.dylib`.
 
+use libdelta_ui::delta_abi::power::{POWER_FLAG_CHARGING, PowerStatusPacket, gauge_name};
 use libdelta_ui::delta_abi::sd::{
     SD_INFO_CSD_OK, SD_INFO_CSD_VERSION_SHIFT, SD_INFO_HIGH_CAPACITY,
 };
@@ -79,6 +80,8 @@ pub struct Diagnostics {
     grow_state: u8,
     grow_from_mib: u32,
     grow_to_mib: u32,
+    /// `svc.power` state (`None` = no `drv-power` or no fuel gauge).
+    power: Option<PowerStatusPacket>,
 }
 
 impl Diagnostics {
@@ -101,6 +104,7 @@ impl Diagnostics {
             grow_state: 0,
             grow_from_mib: 0,
             grow_to_mib: 0,
+            power: None,
         }
     }
 
@@ -112,6 +116,10 @@ impl Diagnostics {
         self.card_sectors = card;
         self.user_end = end;
         self.layout = libdelta::vfs_sd_layout(vfs).ok();
+        self.power = libdelta::service_lookup(libdelta_ui::delta_abi::SVC_POWER)
+            .ok()
+            .and_then(|cap| libdelta::power_status(cap).ok())
+            .filter(|st| st.present != 0);
         let mut cfg = OsConfig::defaults();
         cfg.load_from_vfs(vfs);
         self.grow_state = cfg.grow_state;
@@ -195,7 +203,10 @@ impl Diagnostics {
         }
         panel(c, CONTENT.x, CONTENT.y, CONTENT.w, CONTENT.h, PANEL, BORDER);
         match self.tab {
-            0 => render_overview(c, lang, ov),
+            0 => {
+                render_overview(c, lang, ov);
+                self.render_power(c, lang, CONTENT.y + 14 + 26 * 7);
+            }
             1 => self.render_usb(c, lang),
             2 => self.render_storage(c, lang),
             3 => self.render_sd_card(c, lang),
@@ -297,6 +308,44 @@ impl Diagnostics {
             ),
             MUTED,
         );
+    }
+
+    /// Overview line: detected UPS / battery fuel gauge.
+    fn render_power(&self, c: &mut Canvas, lang: Lang, y: i32) {
+        let x = CONTENT.x + 18;
+        let Some(p) = self.power else {
+            c.draw_text(
+                x,
+                y,
+                tr(
+                    lang,
+                    "Power: no UPS / battery fuel gauge (battery icon hidden)",
+                    "Zasilanie: brak UPS / czujnika baterii (ikona ukryta)",
+                ),
+                MUTED,
+            );
+            return;
+        };
+        let mut s = [0u8; 96];
+        let mut w = BufWriter::new(&mut s);
+        w.str(tr(lang, "Power: UPS ", "Zasilanie: UPS "));
+        w.str(gauge_name(p.gauge));
+        w.str(" @0x");
+        w.str(hex2(p.i2c_addr).as_str());
+        w.str("  ");
+        w.u32(u32::from(p.percent));
+        w.str("%");
+        if p.millivolts > 0 {
+            w.str("  ");
+            w.u32(u32::from(p.millivolts / 1000));
+            w.str(".");
+            w.u32_pad2(u32::from(p.millivolts % 1000 / 10));
+            w.str(" V");
+        }
+        if p.flags & POWER_FLAG_CHARGING != 0 {
+            w.str(tr(lang, "  charging", "  ladowanie"));
+        }
+        c.draw_text(x, y, w.as_str(), OK_GREEN);
     }
 
     /// `/statfs` entry for `mount`, if mounted.

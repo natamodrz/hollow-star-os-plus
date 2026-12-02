@@ -298,6 +298,34 @@ pub fn audio_mmio_info() -> Result<AudioMmioInfo, isize> {
     Ok(info)
 }
 
+/// Retrieves the HAT I2C controller + GPIO MMIO mapping (`drv-power` capability).
+pub fn i2c_mmio_info() -> Result<delta_abi::I2cMmioInfo, isize> {
+    let mut info = delta_abi::I2cMmioInfo {
+        bsc_virt_base: 0,
+        gpio_virt_base: 0,
+    };
+    to_result(syscall4(
+        SyscallId::GetI2cMmioInfo,
+        core::ptr::from_mut(&mut info) as usize,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+/// Asks `svc.power` (`drv-power`) for the UPS / battery state.
+pub fn power_status(power_cap: usize) -> Result<delta_abi::power::PowerStatusPacket, isize> {
+    use delta_abi::power::{MSG_POWER_ACK, MSG_POWER_STATUS, PowerStatusPacket};
+    let req = pack_msg(MSG_POWER_STATUS, &PowerStatusPacket::default());
+    let mut reply = IpcMessage::new(0);
+    port_call(power_cap, &req, &mut reply)?;
+    if reply.tag != MSG_POWER_ACK {
+        return Err(delta_abi::errno::EIO);
+    }
+    unpack_msg::<PowerStatusPacket>(&reply).ok_or(delta_abi::errno::EIO)
+}
+
 /// Retrieves isolated USB Host (`DWC2`) MMIO + IRQ info (`drv-kbd` capability).
 pub fn usb_mmio_info() -> Result<UsbMmioInfo, isize> {
     let mut info = UsbMmioInfo {

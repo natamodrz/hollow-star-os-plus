@@ -15,6 +15,8 @@
 //!   dropdowns and overlays, and forwards other clicks / wheel steps to the active app
 //!   (`KeyCode::PointerClick` / `KeyCode::Scroll`).
 
+use libdelta_ui::delta_abi::SVC_POWER;
+use libdelta_ui::delta_abi::power::{POWER_FLAG_CHARGING, PowerStatusPacket};
 use libdelta_ui::delta_abi::{
     AudioPacket, CLIPBOARD_MAX, DesktopPacket, FbPacket, IpcMessage, KBD_DIAG_KEYBOARD,
     KBD_DIAG_POINTER, KBD_DIAG_PROBED, KbdDiagPacket, KbdPacket, KeyCode, MSG_AUDIO_PLAY_TONE,
@@ -41,6 +43,8 @@ const MAX_MENU_ITEMS: usize = 6;
 const MAX_MENU_LABEL: usize = 32;
 
 const SYS_ACT_PRIMARY: u8 = 240;
+/// How often the Topbar asks `svc.power` for the battery state.
+const POWER_POLL_MS: u64 = 5_000;
 const SYS_ACT_ABOUT: u8 = 241;
 const SYS_ACT_SETUP: u8 = 242;
 const SYS_ACT_REBOOT: u8 = 243;
@@ -196,6 +200,12 @@ fn delta_main() -> usize {
 
         while !session_done {
             let now_ms = libdelta::uptime_ms();
+            if now_ms.saturating_sub(comp.last_power_ms) >= POWER_POLL_MS {
+                comp.last_power_ms = now_ms;
+                if comp.poll_battery() {
+                    comp.composite_and_present(&mut fb_canvas, child_shm);
+                }
+            }
             if now_ms.saturating_sub(comp.last_clock_ms) >= 60_000 {
                 comp.last_clock_ms = now_ms;
                 comp.cfg.clock_mm = (comp.cfg.clock_mm + 1) % 60;
@@ -421,6 +431,10 @@ struct CompositorState {
     app_menus: [AppMenuTab; MAX_APP_MENUS],
     pending_app_key: Option<(KeyCode, u8)>,
     last_clock_ms: u64,
+    /// UPS / battery state from `svc.power`; `None` (no fuel gauge) hides the Topbar battery.
+    battery: Option<PowerStatusPacket>,
+    power_cap: Option<usize>,
+    last_power_ms: u64,
     boot_banner_sent: bool,
     pointer: PointerTracker,
     cursor: CursorSprite,
@@ -528,6 +542,9 @@ impl CompositorState {
             app_menus: [const { AppMenuTab::empty() }; MAX_APP_MENUS],
             pending_app_key: None,
             last_clock_ms: libdelta::uptime_ms(),
+            battery: None,
+            power_cap: None,
+            last_power_ms: 0,
             boot_banner_sent: false,
             pointer: PointerTracker::new((fb_w / 2) as i32, (fb_h / 2) as i32),
             cursor: CursorSprite::new(),
@@ -728,6 +745,26 @@ impl CompositorState {
     /// [`GROW_MIN_FREE_SECTORS`] unpartitioned after `/user` (an image flashed onto a bigger
     /// card), grow the partition and its DeltaFS volume to the end of the card in steps with a
     /// progress bar on the boot screen, then reboot. Any error leaves the old size and boots on.
+    /// Refreshes [`Self::battery`] from `svc.power`; returns `true` when the Topbar must redraw.
+    fn poll_battery(&mut self) -> bool {
+        if self.power_cap.is_none() {
+            // `drv-power` only runs on boards with a HAT I2C bus; keep looking until it registers.
+            self.power_cap = libdelta::service_lookup(SVC_POWER).ok();
+        }
+        let now = self.power_cap.and_then(|cap| {
+            libdelta::power_status(cap)
+                .ok()
+                .filter(|st| st.present != 0)
+        });
+        let changed = match (self.battery, now) {
+            (Some(a), Some(b)) => a.percent != b.percent || a.flags != b.flags,
+            (None, None) => false,
+            _ => true,
+        };
+        self.battery = now;
+        changed
+    }
+
     /// Records the last `/user` growth (`os.cfg` `grow_st` / `grow_from` / `grow_to`) for
     /// Settings > System Diagnostics.
     fn record_growth(&mut self, vfs: usize, state: u8, from_mib: u32) {
@@ -1146,10 +1183,26 @@ impl CompositorState {
         draw_network_icon(c, rx, 7, self.caps.has_wifi != 0, false);
         rx -= 10;
 
-        rx -= 52;
-        draw_battery_icon(c, rx, 8, 94);
-        c.draw_text(rx + 23, 7, "94%", OK_GREEN);
-        rx -= 12;
+        // Battery only when a UPS / fuel gauge answered on the HAT I2C bus (`drv-power`).
+        if let Some(bat) = self.battery {
+            let mut pct = [0u8; 8];
+            let mut pw = BufWriter::new(&mut pct);
+            pw.u32(u32::from(bat.percent));
+            pw.str("%");
+            if bat.flags & POWER_FLAG_CHARGING != 0 {
+                pw.str("+");
+            }
+            let text_w = measure_ubuntu(pw.as_str(), 1);
+            rx -= 23 + text_w;
+            draw_battery_icon(c, rx, 8, bat.percent);
+            let col = if bat.percent <= 20 {
+                WARN_RED
+            } else {
+                OK_GREEN
+            };
+            c.draw_text(rx + 23, 7, pw.as_str(), col);
+            rx -= 12;
+        }
 
         let mut td = [0u8; 24];
         let mut tdw = BufWriter::new(&mut td);

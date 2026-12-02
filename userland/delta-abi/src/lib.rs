@@ -3,6 +3,7 @@
 //! Shared Delta Kernel <-> EL0 Userspace ABI definitions.
 
 pub mod hid;
+pub mod power;
 pub mod sd;
 
 /// Service name registered by the userspace UART driver server (`drv-uart`).
@@ -19,6 +20,8 @@ pub const SVC_AUDIO: &str = "svc.audio";
 pub const SVC_KBD: &str = "svc.kbd";
 /// Service name registered by the modular EL0 Desktop Window Compositor (`compositor`).
 pub const SVC_DESKTOP: &str = "svc.desktop";
+/// Service name registered by the UPS / battery fuel-gauge server (`drv-power`).
+pub const SVC_POWER: &str = "svc.power";
 
 /// IPC message tag asking `drv-uart` to write payload bytes to the serial console.
 pub const MSG_UART_WRITE: u64 = 1;
@@ -133,6 +136,7 @@ pub enum SyscallId {
     AllocDmaPage = 36,
     GetAudioMmioInfo = 37,
     GetUsbMmioInfo = 38,
+    GetI2cMmioInfo = 39,
     ShmCreate = 40,
     ShmAllowPort = 41,
     ShmMap = 42,
@@ -170,6 +174,7 @@ impl SyscallId {
             36 => Some(Self::AllocDmaPage),
             37 => Some(Self::GetAudioMmioInfo),
             38 => Some(Self::GetUsbMmioInfo),
+            39 => Some(Self::GetI2cMmioInfo),
             40 => Some(Self::ShmCreate),
             41 => Some(Self::ShmAllowPort),
             42 => Some(Self::ShmMap),
@@ -354,6 +359,14 @@ pub struct UsbMmioInfo {
     pub virt_base: usize,
     pub irq_num: u32,
     pub _pad: u32,
+}
+
+/// HAT I2C controller + GPIO block capability returned to `drv-power`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct I2cMmioInfo {
+    pub bsc_virt_base: usize,
+    pub gpio_virt_base: usize,
 }
 
 /// Normalized keyboard event code used across `drv-kbd`, `compositor`, and `.hsapp` clients.

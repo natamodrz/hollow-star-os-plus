@@ -31,10 +31,12 @@ hollow-star-os-plus/
 │   ├── drv-fb/               # Serwer Framebuffer/Mailbox (EL0, svc.fb, 640x480@32bpp)
 │   ├── drv-sd/               # Sterownik SD / eMMC (EL0, svc.sd, Arasan EMMC + IRQ 62)
 │   ├── drv-audio/            # Serwer Audio Real-Time (EL0, Priority 110, svc.audio)
-│   └── drv-kbd/              # Serwer USB HID Keyboard + Mysz/Tablet (EL0, DWC2 DMA + hub, svc.kbd)
+│   ├── drv-kbd/              # Serwer USB HID Keyboard + Mysz/Tablet (EL0, DWC2 DMA + hub, svc.kbd)
+│   └── drv-power/            # Serwer UPS / czujnika baterii (EL0, I2C1 HAT, MAX1704x/BQ27441/CW2015/PiSugar3/INA219, svc.power)
 ├── fs/                       # Serwer VFS + systemy plików (MBR, FAT32/VFAT, DeltaFS WAL, ext2, /dev, /proc)
 ├── userland/
 │   ├── delta-abi/            # Współdzielone numery syscalli (w tym Mach VmAllocate=50, VmProtect=51) i IPC/Shm (no_std)
+│   │   ├── src/power.rs      # ABI svc.power (PowerStatusPacket) + dekodery rejestrow fuel gauge (testy hosta)
 │   │   ├── src/hid.rs        # Parser HID Report Descriptor + dekoder Boot Mouse (PointerPacket, testy hosta)
 │   │   └── src/sd.rs         # Dekoder pojemnosci z CSD (SDSC v1 / SDHC-SDXC v2) + flagi MSG_SD_INFO (testy hosta)
 │   ├── libdelta/             # Syscalle (svc #0), IPC, Shm, VFS API, linker dyld (.dylib) i parser Info.plist (.dkex)

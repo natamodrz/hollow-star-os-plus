@@ -39,6 +39,8 @@ pub const EMMC_BASE: usize = PERIPHERAL_BASE + 0x0030_0000;
 pub const MAILBOX_BASE: usize = PERIPHERAL_BASE + 0x0000_B880;
 /// BCM2837 PWM0 audio controller base address (`0x3F20_C000`).
 pub const PWM_BASE: usize = PERIPHERAL_BASE + 0x0020_C000;
+/// BSC1 I2C controller wired to the 40-pin header (GPIO2 = SDA1, GPIO3 = SCL1, ALT0).
+pub const BSC1_BASE: usize = PERIPHERAL_BASE + 0x0080_4000;
 /// BCM2837 Synopsys DWC2 USB OTG controller base (`0x3F98_0000`, `16 KiB` covers core/host/DFIFO0).
 pub const USB_DWC2_BASE: usize = PERIPHERAL_BASE + 0x0098_0000;
 pub const USB_DWC2_SIZE: usize = 0x4000;
@@ -219,6 +221,13 @@ impl Board for Raspi3bBoard {
         Some((
             MemoryRegion::new(USB_DWC2_BASE, USB_DWC2_SIZE, MemoryKind::DeviceMmio),
             USB_DWC2_IRQ,
+        ))
+    }
+
+    fn i2c_mmio_regions(&self) -> Option<(MemoryRegion, MemoryRegion)> {
+        Some((
+            MemoryRegion::new(BSC1_BASE, PAGE_SIZE, MemoryKind::DeviceMmio),
+            MemoryRegion::new(GPIO_BASE, PAGE_SIZE, MemoryKind::DeviceMmio),
         ))
     }
 

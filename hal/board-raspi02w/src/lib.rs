@@ -7,9 +7,9 @@
 //! Zero 2 W 512 MiB memory / VideoCore split boundaries and board metadata.
 
 use board_raspi3b::{
-    ARM_LOCAL_BASE, ARM_LOCAL_SIZE, ActiveConsole, EMMC_BASE, EMMC_IRQ, MAILBOX_BASE,
-    PERIPHERAL_BASE, PERIPHERAL_SIZE, PWM_BASE, Raspi3bBoard, USB_DWC2_BASE, USB_DWC2_IRQ,
-    USB_DWC2_SIZE, VC_BUS_ALIAS_OFFSET, bcm2837_reboot, bcm2837_shutdown,
+    ARM_LOCAL_BASE, ARM_LOCAL_SIZE, ActiveConsole, BSC1_BASE, EMMC_BASE, EMMC_IRQ, GPIO_BASE,
+    MAILBOX_BASE, PERIPHERAL_BASE, PERIPHERAL_SIZE, PWM_BASE, Raspi3bBoard, USB_DWC2_BASE,
+    USB_DWC2_IRQ, USB_DWC2_SIZE, VC_BUS_ALIAS_OFFSET, bcm2837_reboot, bcm2837_shutdown,
     bcm2837_wake_secondary_core, halt_forever, irq, timer,
 };
 use hal_core::{Board, BoardInfo, MemoryKind, MemoryRegion, PAGE_SIZE, SmpError};
@@ -137,6 +137,13 @@ impl Board for Raspi02wBoard {
         Some((
             MemoryRegion::new(USB_DWC2_BASE, USB_DWC2_SIZE, MemoryKind::DeviceMmio),
             USB_DWC2_IRQ,
+        ))
+    }
+
+    fn i2c_mmio_regions(&self) -> Option<(MemoryRegion, MemoryRegion)> {
+        Some((
+            MemoryRegion::new(BSC1_BASE, PAGE_SIZE, MemoryKind::DeviceMmio),
+            MemoryRegion::new(GPIO_BASE, PAGE_SIZE, MemoryKind::DeviceMmio),
         ))
     }
 
