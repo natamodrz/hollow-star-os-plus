@@ -5,8 +5,8 @@ pub mod elf;
 use core::ptr::copy_nonoverlapping;
 
 use delta_abi::{
-    AudioMmioInfo, DmaPageInfo, FbMmioInfo, I2cMmioInfo, SdMmioInfo, UartKind, UartMmioInfo,
-    UsbMmioInfo, V3dMmioInfo, errno, vm_prot,
+    AudioMmioInfo, DmaPageInfo, FbMmioInfo, GPU_MEM_MAP_MAX, I2cMmioInfo, SdMmioInfo, UartKind,
+    UartMmioInfo, UsbMmioInfo, V3dMmioInfo, errno, vm_prot,
 };
 use hal_core::{MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr, mem::align_down, mem::align_up};
 
@@ -38,6 +38,9 @@ const MAX_VM_ALLOC_PAGES: usize = 128;
 /// Fixed virtual base where `drv-fb` maps the physical VideoCore framebuffer aperture.
 const USER_FB_PHYS_VA: usize = 0x0000_3000_0000;
 const MAX_FB_MAP_BYTES: usize = 12 * 1024 * 1024;
+/// Fixed virtual base where `drv-v3d` maps its firmware-allocated VideoCore memory (TBA-2.2).
+/// Sits right after the largest `drv-fb` aperture (`USER_FB_PHYS_VA + MAX_FB_MAP_BYTES`).
+const USER_GPU_MEM_VA: usize = 0x0000_3100_0000;
 const MAX_USER_ELF_PAGES: usize = 128; // 512 KiB cap for user-spawned ELF images
 
 /// Device MMIO / IRQ grants supplied exclusively to EL0 driver servers.
@@ -84,6 +87,8 @@ struct ProcessControlBlock {
     usb_mmio: Option<UsbMmioInfo>,
     i2c_mmio: Option<I2cMmioInfo>,
     v3d_mmio: Option<V3dMmioInfo>,
+    /// `true` once `drv-v3d` mapped its GPU memory pool (`MapGpuMem` is one-shot).
+    gpu_mem_mapped: bool,
     waiter_tid: Option<ThreadId>,
     exited: bool,
     exit_code: usize,
@@ -107,6 +112,7 @@ impl ProcessControlBlock {
             usb_mmio: None,
             i2c_mmio: None,
             v3d_mmio: None,
+            gpu_mem_mapped: false,
             waiter_tid: None,
             exited: false,
             exit_code: 0,
@@ -258,6 +264,7 @@ pub fn spawn_elf(
             usb_mmio,
             i2c_mmio,
             v3d_mmio,
+            gpu_mem_mapped: false,
             waiter_tid: None,
             exited: false,
             exit_code: 0,
@@ -590,6 +597,53 @@ pub fn map_fb_phys(
     }
 
     Ok(USER_FB_PHYS_VA + offset)
+}
+
+/// Maps firmware-allocated VideoCore memory `[phys_addr, phys_addr + size_bytes)` into
+/// `drv-v3d` (Normal Non-Cacheable, like DMA pages). Only for the process holding the V3D
+/// capability, only inside the VideoCore RAM window (never ARM RAM owned by the PMM), at most
+/// [`GPU_MEM_MAP_MAX`] bytes, and only once per process.
+pub fn map_gpu_mem(
+    pid: u64,
+    ttbr0_root: PhysAddr,
+    phys_addr: usize,
+    size_bytes: usize,
+) -> Result<usize, isize> {
+    if size_bytes == 0 || size_bytes > GPU_MEM_MAP_MAX {
+        return Err(errno::EINVAL);
+    }
+    let Some((win_base, win_size)) = board::framebuffer_phys_window() else {
+        return Err(errno::ENOENT);
+    };
+    let aligned_pa = align_down(phys_addr, PAGE_SIZE);
+    let offset = phys_addr - aligned_pa;
+    let map_bytes = align_up(offset + size_bytes, PAGE_SIZE);
+    let end_pa = aligned_pa.checked_add(map_bytes).ok_or(errno::EINVAL)?;
+    if aligned_pa < win_base || end_pa > win_base.saturating_add(win_size) {
+        return Err(errno::EPERM);
+    }
+    {
+        let mut table = PROCS.lock();
+        let p = table.find_by_pid_mut(pid).ok_or(errno::ENOENT)?;
+        if p.v3d_mmio.is_none() {
+            return Err(errno::EPERM);
+        }
+        if p.gpu_mem_mapped {
+            return Err(errno::EBUSY);
+        }
+        p.gpu_mem_mapped = true;
+    }
+
+    for i in 0..map_bytes / PAGE_SIZE {
+        mmu::map_user_page(
+            ttbr0_root,
+            VirtAddr(USER_GPU_MEM_VA + i * PAGE_SIZE),
+            PhysAddr(aligned_pa + i * PAGE_SIZE),
+            UserPageAttrs::NormalNc,
+        )
+        .map_err(|_| errno::ENOMEM)?;
+    }
+    Ok(USER_GPU_MEM_VA + offset)
 }
 
 /// Returns `true` if `pid` was granted capability to handle peripheral IRQ `irq_num`.

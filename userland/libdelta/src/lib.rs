@@ -269,6 +269,12 @@ pub fn map_fb_phys(phys_addr: usize, size_bytes: usize) -> Result<usize, isize> 
     to_result(syscall4(SyscallId::MapFbPhys, phys_addr, size_bytes, 0, 0))
 }
 
+/// Maps firmware-allocated VideoCore memory into `drv-v3d` (one-shot, bounded to the
+/// VideoCore RAM window); returns the user VA of `phys_addr`.
+pub fn map_gpu_mem(phys_addr: usize, size_bytes: usize) -> Result<usize, isize> {
+    to_result(syscall4(SyscallId::MapGpuMem, phys_addr, size_bytes, 0, 0))
+}
+
 /// Allocates a 4 KiB Non-Cacheable DMA page for EL0 hardware drivers.
 pub fn alloc_dma_page() -> Result<DmaPageInfo, isize> {
     let mut info = DmaPageInfo {

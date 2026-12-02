@@ -7,7 +7,9 @@
 //!   partition with its size (`MSG_VFS_SD_LAYOUT`).
 //! - **Kernel**: `/proc/version`, `/proc/mounts`, `/proc/partitions`, Mach `.dkex` / `.dylib`.
 
-use libdelta_ui::delta_abi::gpu::{GpuInfoPacket, renderer_name};
+use libdelta_ui::delta_abi::gpu::{
+    GPU_TEST_NOT_RUN, GPU_TEST_OK, GpuInfoPacket, renderer_name, test_status_name,
+};
 use libdelta_ui::delta_abi::power::{POWER_FLAG_CHARGING, PowerStatusPacket, gauge_name};
 use libdelta_ui::delta_abi::sd::{
     SD_INFO_CSD_OK, SD_INFO_CSD_VERSION_SHIFT, SD_INFO_HIGH_CAPACITY,
@@ -350,6 +352,33 @@ impl Diagnostics {
             w.as_str(),
             if info.present != 0 { CYAN } else { MUTED },
         );
+        if info.present == 0 {
+            return;
+        }
+
+        // TBA-2.2 self-test: hardware fill (render-only control list) and bin -> render.
+        let mut s = [0u8; 112];
+        let mut w = BufWriter::new(&mut s);
+        w.str(tr(lang, "GPU fill: ", "Wypelnianie GPU: "));
+        w.str(test_status_name(info.fill_status));
+        if info.fill_us != 0 {
+            w.str(" (");
+            w.u32(info.fill_us);
+            w.str(" us, CPU ");
+            w.u32(info.cpu_fill_us);
+            w.str(" us)");
+        }
+        w.str(" | bin+render: ");
+        w.str(test_status_name(info.pipeline_status));
+        let ok = info.fill_status == GPU_TEST_OK && info.pipeline_status == GPU_TEST_OK;
+        let color = if ok {
+            CYAN
+        } else if info.fill_status == GPU_TEST_NOT_RUN {
+            MUTED
+        } else {
+            ACCENT
+        };
+        c.draw_text(x, y + 26, w.as_str(), color);
     }
 
     /// Overview line: detected UPS / battery fuel gauge.

@@ -32,7 +32,7 @@ hollow-star-os-plus/
 │   ├── drv-sd/               # Sterownik SD / eMMC (EL0, svc.sd, Arasan EMMC + IRQ 62)
 │   ├── drv-audio/            # Serwer Audio Real-Time (EL0, Priority 110, svc.audio)
 │   ├── drv-kbd/              # Serwer USB HID Keyboard + Mysz/Tablet (EL0, DWC2 DMA + hub, svc.kbd)
-│   ├── drv-v3d/              # Serwer GPU VideoCore IV (EL0, V3D IDENT przez mailbox drv-fb, svc.gpu; TBA-2)
+│   ├── drv-v3d/              # Serwer GPU VideoCore IV (EL0, V3D IDENT + pamięć GPU przez mailbox drv-fb, control lists, svc.gpu; TBA-2)
 │   └── drv-power/            # Serwer UPS / czujnika baterii (EL0, I2C1 HAT, MAX1704x/BQ27441/CW2015/PiSugar3/INA219, svc.power)
 ├── fs/                       # Serwer VFS + systemy plików (MBR, FAT32/VFAT, DeltaFS WAL, ext2, /dev, /proc)
 ├── userland/

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds a 3-partition MBR SD card image for Hollow Star OS+ (`v0.8.0-rc.5`):
+"""Builds a 3-partition MBR SD card image for Hollow Star OS+ (`v0.8.0-rc.6`):
   1. Partition 1 (`0x0C` FAT32/VFAT) -> `/boot`   (firmware boot files, config.txt, kernel8.img)
   2. Partition 2 (`0xDF` DeltaFS)    -> `/system` (shell.elf, compositor.elf, modular .hsapp bundles)
   3. Partition 3 (`0xDF` DeltaFS)    -> `/user`   (notes, config, media, user apps + free tail/expand)
@@ -549,7 +549,7 @@ def build_image(
         "Hello.hsapp",
         bins["hello"],
         "info.txt",
-        b"Hello.hsapp v0.8.0-rc.5 (.hsapp bundle verified on System DeltaFS!)",
+        b"Hello.hsapp v0.8.0-rc.6 (.hsapp bundle verified on System DeltaFS!)",
     )
     _add_hsapp(
         sysfs,
@@ -557,7 +557,7 @@ def build_image(
         "Setup.hsapp",
         bins["setup"],
         "info.txt",
-        b"Hollow Star OS+ 1st Setup Wizard v0.8.0-rc.5",
+        b"Hollow Star OS+ 1st Setup Wizard v0.8.0-rc.6",
     )
     _add_hsapp(
         sysfs,
@@ -565,7 +565,7 @@ def build_image(
         "Launcher.hsapp",
         bins["launcher"],
         "info.txt",
-        b"Hollow Star OS+ App Grid Launcher v0.8.0-rc.5",
+        b"Hollow Star OS+ App Grid Launcher v0.8.0-rc.6",
     )
     _add_hsapp(
         sysfs,
@@ -573,7 +573,7 @@ def build_image(
         "Terminal.hsapp",
         bins["terminal"],
         "info.txt",
-        b"Hollow Star OS+ Terminal Emulator v0.8.0-rc.5",
+        b"Hollow Star OS+ Terminal Emulator v0.8.0-rc.6",
     )
     _add_hsapp(
         sysfs,
@@ -581,7 +581,7 @@ def build_image(
         "Apps.hsapp",
         bins["hollow-star"],
         "banner.txt",
-        b"Hollow Star OS+ v0.8.0-rc.5 / Core Applications Suite",
+        b"Hollow Star OS+ v0.8.0-rc.6 / Core Applications Suite",
     )
     sysfs.write_to_image(img)
 

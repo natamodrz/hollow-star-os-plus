@@ -8,8 +8,8 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 
 use libdelta::delta_abi::{
-    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_MODE,
-    MSG_FB_V3D_POWER, SVC_FB, errno, pack_msg, unpack_msg,
+    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_GPU_MEM_ALLOC, MSG_FB_PRESENT,
+    MSG_FB_SET_MODE, MSG_FB_V3D_POWER, SVC_FB, errno, pack_msg, unpack_msg,
 };
 
 const FB_WIDTH: u32 = 640;
@@ -40,6 +40,15 @@ const TAG_SET_POWER_STATE: u32 = 0x0002_8001;
 const TAG_ENABLE_QPU: u32 = 0x0003_0012;
 const TAG_GET_CLOCK_RATE: u32 = 0x0003_0002;
 const CLOCK_ID_V3D: u32 = 5;
+/// Firmware VideoCore memory tags (allocate / lock / release).
+const TAG_MEM_ALLOC: u32 = 0x0003_000C;
+const TAG_MEM_LOCK: u32 = 0x0003_000D;
+const TAG_MEM_RELEASE: u32 = 0x0003_000F;
+/// `MEM_ALLOC` flags: `DIRECT` (`0xC000_0000` uncached alias, coherent with the ARM's
+/// non-cacheable mapping) | `ZERO`.
+const MEM_FLAGS_DIRECT_ZERO: u32 = (3 << 2) | (1 << 4);
+/// Largest single GPU memory allocation `drv-fb` hands out.
+const GPU_MEM_MAX: u32 = 4 * 1024 * 1024;
 /// Tag response marker in the value-length word.
 const TAG_RESPONSE: u32 = 1 << 31;
 
@@ -307,6 +316,56 @@ impl MailboxFb {
         Some(mhz)
     }
 
+    /// Runs one firmware tag with a single request/response word list; returns the response
+    /// value words when the tag was answered.
+    fn one_tag(&mut self, tag: u32, req: &[u32]) -> Option<[u32; 3]> {
+        let dma = self.dma_va as *mut u32;
+        let n = req.len().min(3);
+        // SAFETY: `dma` maps a 4 KiB DMA page; indices 2..=8 are inside it.
+        unsafe {
+            write_volatile(dma.add(2), tag);
+            write_volatile(dma.add(3), 12);
+            write_volatile(dma.add(4), (n * 4) as u32);
+            for i in 0..3 {
+                write_volatile(dma.add(5 + i), req.get(i).copied().unwrap_or(0));
+            }
+            write_volatile(dma.add(8), 0);
+        }
+        if !self.call_property(9) {
+            return None;
+        }
+        // SAFETY: reading the response words of the tag written above.
+        let (len, a, b, c) = unsafe {
+            (
+                read_volatile(dma.add(4)),
+                read_volatile(dma.add(5)),
+                read_volatile(dma.add(6)),
+                read_volatile(dma.add(7)),
+            )
+        };
+        (len & TAG_RESPONSE != 0).then_some([a, b, c])
+    }
+
+    /// Allocates and locks `size` bytes of contiguous VideoCore memory for `drv-v3d`.
+    /// Returns `(firmware_handle, bus_addr)`.
+    fn gpu_mem_alloc(&mut self, size: u32, align: u32) -> Option<(u32, u32)> {
+        if !self.hw_active || size == 0 || size > GPU_MEM_MAX {
+            return None;
+        }
+        let align = align.clamp(4096, 1 << 20).next_power_of_two();
+        let handle = self.one_tag(TAG_MEM_ALLOC, &[size, align, MEM_FLAGS_DIRECT_ZERO])?[0];
+        if handle == 0 {
+            return None;
+        }
+        match self.one_tag(TAG_MEM_LOCK, &[handle]) {
+            Some([bus, ..]) if bus != 0 => Some((handle, bus)),
+            _ => {
+                let _ = self.one_tag(TAG_MEM_RELEASE, &[handle]);
+                None
+            }
+        }
+    }
+
     fn present_shm(&mut self, shm_id: u64, brightness: u8, dirty: [u16; 4]) -> i32 {
         if self.cached_shm_id != shm_id {
             if self.cached_shm_id != 0 {
@@ -471,6 +530,14 @@ fn delta_main() -> usize {
                     pkt.status = 0;
                 }
                 None => pkt.status = errno::ENODEV as i32,
+            },
+            MSG_FB_GPU_MEM_ALLOC => match fb.gpu_mem_alloc(pkt.shm_bytes, pkt.pitch) {
+                Some((handle, bus)) => {
+                    pkt.shm_id = u64::from(handle);
+                    pkt.width = bus;
+                    pkt.status = 0;
+                }
+                None => pkt.status = errno::ENOMEM as i32,
             },
             _ => pkt.status = errno::ENOSYS as i32,
         }

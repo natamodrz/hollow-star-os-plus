@@ -65,6 +65,13 @@ pub const MSG_FB_SET_MODE: u64 = 0x403;
 /// Powers the V3D GPU block on through the firmware mailbox (`drv-v3d` -> `drv-fb`). Reply:
 /// `status` `0` = powered, negative = not available; `width` = V3D clock in MHz (`0` = unknown).
 pub const MSG_FB_V3D_POWER: u64 = 0x404;
+/// Allocates and locks contiguous VideoCore memory for the GPU (`drv-v3d` -> `drv-fb`, firmware
+/// tags `MEM_ALLOC 0x3000C` + `MEM_LOCK 0x3000D`). Request: `shm_bytes` = size, `pitch` =
+/// alignment. Reply: `status` `0` = ok, `shm_id` = firmware handle, `width` = bus address
+/// (`0xC000_0000` uncached alias; physical = `bus & 0x3FFF_FFFF`), `shm_bytes` = size (TBA-2.2).
+pub const MSG_FB_GPU_MEM_ALLOC: u64 = 0x405;
+/// Largest region `SyscallId::MapGpuMem` maps (4 MiB).
+pub const GPU_MEM_MAP_MAX: usize = 4 * 1024 * 1024;
 pub const MSG_FB_ACK: u64 = 0x4FF;
 
 /// Audio server IPC opcodes (`svc.audio`).
@@ -148,6 +155,10 @@ pub enum SyscallId {
     ShmMap = 42,
     ShmUnmap = 43,
     GetV3dMmioInfo = 44,
+    /// Maps firmware-allocated VideoCore memory (`MSG_FB_GPU_MEM_ALLOC`) into `drv-v3d`:
+    /// `x0 = phys_addr, x1 = size_bytes`; returns the user VA. Bounded to the VideoCore RAM
+    /// window, at most `GPU_MEM_MAP_MAX` bytes, once per process (TBA-2.2).
+    MapGpuMem = 45,
     /// Mach-like dynamic virtual page allocator (`mach_vm_allocate`): `x0 = num_pages`.
     VmAllocate = 50,
     /// Mach-like W^X page protection updater (`mach_vm_protect`): `x0 = va, x1 = pages, x2 = vm_prot`.
@@ -183,6 +194,7 @@ impl SyscallId {
             38 => Some(Self::GetUsbMmioInfo),
             39 => Some(Self::GetI2cMmioInfo),
             44 => Some(Self::GetV3dMmioInfo),
+            45 => Some(Self::MapGpuMem),
             40 => Some(Self::ShmCreate),
             41 => Some(Self::ShmAllowPort),
             42 => Some(Self::ShmMap),
@@ -212,6 +224,8 @@ pub mod errno {
     pub const EAGAIN: isize = -11;
     pub const ENOMEM: isize = -12;
     pub const EFAULT: isize = -14;
+    /// Resource already in use (e.g. a one-shot mapping was already made).
+    pub const EBUSY: isize = -16;
     /// No such device (e.g. GPU block not powered / not emulated).
     pub const ENODEV: isize = -19;
     pub const EINVAL: isize = -22;

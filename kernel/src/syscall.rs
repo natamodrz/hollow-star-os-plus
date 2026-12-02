@@ -200,6 +200,10 @@ pub fn dispatch(tf: &TrapFrame) -> isize {
             Ok(va) => va as isize,
             Err(e) => e,
         },
+        SyscallId::MapGpuMem => match proc::map_gpu_mem(pid, ttbr0, a0, a1) {
+            Ok(va) => va as isize,
+            Err(e) => e,
+        },
         SyscallId::AllocDmaPage => match proc::alloc_dma_page(pid, ttbr0) {
             Ok(info) => match copy_struct_to_user(ttbr0, a0, &info) {
                 Ok(()) => 0,

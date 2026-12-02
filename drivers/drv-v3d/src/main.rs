@@ -2,42 +2,315 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Userspace (`EL0`) VideoCore IV GPU server (`svc.gpu`) — TBA-2 stage 1.
+//! Userspace (`EL0`) VideoCore IV GPU server (`svc.gpu`) — TBA-2 stages 1–2.
 //!
 //! 1. Asks `drv-fb` (owner of the firmware mailbox) to power and clock the V3D block
 //!    (`MSG_FB_V3D_POWER`).
 //! 2. Only if the firmware confirmed it, reads `V3D_IDENT0..1` and decodes the GPU layout
 //!    (slices, QPUs, TMUs, VPM) with [`delta_abi::gpu::decode_ident`]. Registers are never
 //!    touched while the block may be powered off.
-//! 3. Serves `MSG_GPU_INFO`. Frames are still composed by the CPU ([`RENDERER_CPU`]); the V3D
-//!    control-list path is the next TBA-2 stage. QEMU `raspi3b` has no V3D, so it reports
-//!    `present = 0` there and the DWM keeps its CPU renderer.
+//! 3. TBA-2.2: gets a contiguous VideoCore memory pool from the firmware
+//!    (`MSG_FB_GPU_MEM_ALLOC`), maps it (`MapGpuMem`) and runs two self-tests built with
+//!    [`delta_abi::gpu::cl`]:
+//!    - **hardware fill:** a render-only control list ("clear + store tile buffer") fills a
+//!      test surface; every pixel and the guard area behind it are checked against the CPU
+//!      reference, then GPU and CPU fill times are measured;
+//!    - **bin → render pipeline:** an empty binning pass (`CT0`, tile allocation + tile state
+//!      memory) followed by a rendering pass that branches into the per-tile lists.
+//! 4. Serves `MSG_GPU_INFO`. Frames are still composed by the CPU ([`RENDERER_CPU`]); GPU
+//!    composition is TBA-2.3. QEMU `raspi3b` has no V3D, so it reports `present = 0` there and
+//!    never allocates GPU memory.
 
-use core::ptr::read_volatile;
+use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{Ordering, fence};
 
 use libdelta::delta_abi::gpu::{
-    GpuInfoPacket, MSG_GPU_ACK, MSG_GPU_INFO, RENDERER_CPU, V3D_IDENT0, V3D_IDENT1, decode_ident,
+    GPU_TEST_CL_ERROR, GPU_TEST_MISMATCH, GPU_TEST_NO_MEMORY, GPU_TEST_NOT_RUN, GPU_TEST_OK,
+    GPU_TEST_TIMEOUT, GpuInfoPacket, MSG_GPU_ACK, MSG_GPU_INFO, RENDERER_CPU, V3D_IDENT0,
+    V3D_IDENT1, cl, decode_ident, reg, test_status_name,
 };
 use libdelta::delta_abi::{
-    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_V3D_POWER, SVC_FB, SVC_GPU, pack_msg, unpack_msg,
+    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GPU_MEM_ALLOC, MSG_FB_V3D_POWER, SVC_FB, SVC_GPU,
+    pack_msg, unpack_msg,
 };
 
-fn read_reg(base: usize, off: usize) -> u32 {
-    // SAFETY: `base` is this process's private Device-nGnRnE mapping of the 4 KiB V3D register
-    // page (granted via `GetV3dMmioInfo`); callers only read after the firmware powered V3D on.
-    unsafe { read_volatile((base + off) as *const u32) }
+/// GPU memory pool layout (offsets into one contiguous firmware allocation).
+const POOL_BYTES: u32 = 256 * 1024;
+const BIN_CL: u32 = 0x0_0000;
+const RENDER_CL: u32 = 0x0_1000;
+/// Rendering control-list slot (the 12-tile surface list is 143 bytes).
+const RENDER_CL_BYTES: usize = 512;
+const TILE_STATE: u32 = 0x0_3000;
+const TILE_ALLOC: u32 = 0x0_4000;
+const TILE_ALLOC_BYTES: u32 = 0x4000;
+const OVERFLOW: u32 = 0x0_8000;
+const OVERFLOW_BYTES: u32 = 0x8000;
+const SURFACE: u32 = 0x1_0000;
+/// Surface region: 256 × 192 RGBA8888 pixels.
+const SURFACE_W: u32 = 256;
+const SURFACE_H: u32 = 192;
+const SURFACE_WORDS: usize = (SURFACE_W * SURFACE_H) as usize;
+/// Self-test frame: clipped on both axes (not a multiple of the 64-pixel tile).
+const TEST_W: u32 = 208;
+const TEST_H: u32 = 150;
+const GUARD: u32 = 0xDEAD_BEEF;
+/// Control-list job time limit.
+const JOB_TIMEOUT_MS: u64 = 100;
+/// Repetitions for the GPU / CPU fill timing.
+const GPU_TIMING_RUNS: u32 = 64;
+const CPU_TIMING_RUNS: u32 = 8;
+
+const _: () = assert!(SURFACE + SURFACE_W * SURFACE_H * 4 <= POOL_BYTES);
+const _: () = assert!(OVERFLOW + OVERFLOW_BYTES <= SURFACE);
+const _: () = assert!(RENDER_CL + RENDER_CL_BYTES as u32 <= TILE_STATE);
+const _: () = assert!(cl::bin_sizes(SURFACE_W, SURFACE_H).0 <= TILE_ALLOC - TILE_STATE);
+const _: () = assert!(cl::bin_sizes(SURFACE_W, SURFACE_H).1 <= TILE_ALLOC_BYTES);
+
+struct V3d {
+    regs: usize,
 }
 
-/// Requests V3D power from `drv-fb`; `Some(clock_mhz)` when the firmware turned it on.
-fn power_on(fb: usize) -> Option<u16> {
-    let req = pack_msg(MSG_FB_V3D_POWER, &FbPacket::empty());
+impl V3d {
+    fn read(&self, off: usize) -> u32 {
+        // SAFETY: `regs` is this process's private Device-nGnRnE mapping of the 4 KiB V3D
+        // register page (granted via `GetV3dMmioInfo`); it is only used after the firmware
+        // powered V3D on, and every offset used is below 4 KiB.
+        unsafe { read_volatile((self.regs + off) as *const u32) }
+    }
+
+    fn write(&self, off: usize, val: u32) {
+        // SAFETY: as in `read`.
+        unsafe { write_volatile((self.regs + off) as *mut u32, val) }
+    }
+
+    fn reset_thread(&self, cs: usize) {
+        self.write(cs, reg::CTCS_RESET);
+    }
+
+    /// Runs control list `[start, end)` (bus addresses) on thread `0` (binning) or `1`
+    /// (rendering) and waits for its flush / frame counter. Returns a `GPU_TEST_*` status.
+    fn run(&self, thread: usize, start: u32, end: u32) -> u8 {
+        let (cs, ca, ea, counter) = if thread == 0 {
+            (reg::CT0CS, reg::CT0CA, reg::CT0EA, reg::BFC)
+        } else {
+            (reg::CT1CS, reg::CT1CA, reg::CT1EA, reg::RFC)
+        };
+        self.reset_thread(cs);
+        self.write(counter, 1);
+        let base = self.read(counter) & 0xFF;
+        self.write(reg::L2CACTL, reg::L2CACTL_L2CCLR);
+        self.write(reg::SLCACTL, reg::SLCACTL_CLEAR_ALL);
+        dsb();
+        self.write(ca, start);
+        self.write(ea, end); // starts the thread
+
+        let deadline = libdelta::uptime_ms() + JOB_TIMEOUT_MS;
+        loop {
+            if (self.read(counter).wrapping_sub(base)) & 0xFF != 0 {
+                dsb();
+                return GPU_TEST_OK;
+            }
+            if self.read(cs) & reg::CTCS_ERR != 0 {
+                self.reset_thread(cs);
+                return GPU_TEST_CL_ERROR;
+            }
+            if libdelta::uptime_ms() > deadline {
+                self.reset_thread(cs);
+                return GPU_TEST_TIMEOUT;
+            }
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// Contiguous firmware-allocated VideoCore memory, mapped Non-Cacheable.
+struct Pool {
+    va: usize,
+    bus: u32,
+}
+
+impl Pool {
+    fn bus(&self, off: u32) -> u32 {
+        self.bus + off
+    }
+
+    fn words(&self, off: u32) -> *mut u32 {
+        (self.va + off as usize) as *mut u32
+    }
+
+    /// Copies a control list into the pool at `off`.
+    fn put(&self, off: u32, bytes: &[u8]) {
+        // SAFETY: callers keep `[off, off + bytes.len())` inside the mapped `POOL_BYTES`
+        // (control-list slots are 4 KiB+ and lists are built into ≤ `RENDER_CL_BYTES` buffers).
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                (self.va + off as usize) as *mut u8,
+                bytes.len(),
+            );
+        }
+    }
+
+    fn surface_fill(&self, value: u32, words: usize) {
+        let p = self.words(SURFACE);
+        for i in 0..words.min(SURFACE_WORDS) {
+            // SAFETY: `i < SURFACE_WORDS`, inside the surface region of the mapped pool.
+            unsafe { write_volatile(p.add(i), value) };
+        }
+    }
+
+    fn surface_word(&self, i: usize) -> u32 {
+        // SAFETY: callers pass `i < SURFACE_WORDS`, inside the mapped surface region.
+        unsafe { read_volatile(self.words(SURFACE).add(i)) }
+    }
+
+    /// `true` when the `TEST_W` × `TEST_H` frame holds `color` and the rest of the surface
+    /// region still holds the guard pattern (nothing written outside the clip).
+    fn surface_matches(&self, color: u32) -> bool {
+        let frame = (TEST_W * TEST_H) as usize;
+        (0..frame).all(|i| self.surface_word(i) == color)
+            && (frame..SURFACE_WORDS).all(|i| self.surface_word(i) == GUARD)
+    }
+}
+
+fn dsb() {
+    fence(Ordering::SeqCst);
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: a full-system barrier so Non-Cacheable control-list / surface stores reach SDRAM
+    // before V3D register writes start a job (and job results are read after it ends).
+    unsafe {
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+    }
+}
+
+fn fb_call(fb: usize, tag: u64, pkt: &FbPacket) -> Option<FbPacket> {
+    let req = pack_msg(tag, pkt);
     let mut reply = IpcMessage::new(0);
     libdelta::port_call(fb, &req, &mut reply).ok()?;
     if reply.tag != MSG_FB_ACK {
         return None;
     }
-    let pkt = unpack_msg::<FbPacket>(&reply)?;
+    unpack_msg::<FbPacket>(&reply)
+}
+
+/// Requests V3D power from `drv-fb`; `Some(clock_mhz)` when the firmware turned it on.
+fn power_on(fb: usize) -> Option<u16> {
+    let pkt = fb_call(fb, MSG_FB_V3D_POWER, &FbPacket::empty())?;
     (pkt.status == 0).then(|| pkt.width.min(u32::from(u16::MAX)) as u16)
+}
+
+/// Allocates and maps the GPU memory pool.
+fn alloc_pool(fb: usize) -> Option<Pool> {
+    let mut req = FbPacket::empty();
+    req.shm_bytes = POOL_BYTES;
+    req.pitch = 4096;
+    let pkt = fb_call(fb, MSG_FB_GPU_MEM_ALLOC, &req)?;
+    if pkt.status != 0 || pkt.width == 0 {
+        return None;
+    }
+    let bus = pkt.width;
+    let phys = (bus & 0x3FFF_FFFF) as usize;
+    let va = libdelta::map_gpu_mem(phys, POOL_BYTES as usize).ok()?;
+    Some(Pool { va, bus })
+}
+
+/// Builds and runs a fill of the `width` × `height` frame at the surface; `tile_lists` makes
+/// it branch into binned tile lists.
+fn gpu_fill(gpu: &V3d, pool: &Pool, w: u32, h: u32, color: u32, tile_lists: Option<u32>) -> u8 {
+    let mut buf = [0u8; RENDER_CL_BYTES];
+    let Some(len) = cl::render_fill(&mut buf, pool.bus(SURFACE), w, h, color, tile_lists) else {
+        return GPU_TEST_CL_ERROR;
+    };
+    pool.put(RENDER_CL, &buf[..len]);
+    gpu.run(1, pool.bus(RENDER_CL), pool.bus(RENDER_CL) + len as u32)
+}
+
+/// Hardware fill self-test + timing. Returns `(status, gpu_us, cpu_us)`.
+fn fill_test(gpu: &V3d, pool: &Pool) -> (u8, u32, u32) {
+    const COLOR: u32 = 0xFF2E_86C1;
+    pool.surface_fill(GUARD, SURFACE_WORDS);
+    dsb();
+    let status = gpu_fill(gpu, pool, TEST_W, TEST_H, COLOR, None);
+    if status != GPU_TEST_OK {
+        return (status, 0, 0);
+    }
+    if !pool.surface_matches(COLOR) {
+        return (GPU_TEST_MISMATCH, 0, 0);
+    }
+
+    // Timing over the whole surface region (12 tiles).
+    let t0 = libdelta::uptime_ms();
+    for i in 0..GPU_TIMING_RUNS {
+        if gpu_fill(gpu, pool, SURFACE_W, SURFACE_H, 0xFF00_0000 | i, None) != GPU_TEST_OK {
+            return (GPU_TEST_TIMEOUT, 0, 0);
+        }
+    }
+    let gpu_ms = libdelta::uptime_ms() - t0;
+    let t1 = libdelta::uptime_ms();
+    for i in 0..CPU_TIMING_RUNS {
+        pool.surface_fill(0xFF00_0000 | i, SURFACE_WORDS);
+    }
+    let cpu_ms = libdelta::uptime_ms() - t1;
+    let per_run = |ms: u64, runs: u32| (ms * 1000 / u64::from(runs)).max(1) as u32;
+    (
+        GPU_TEST_OK,
+        per_run(gpu_ms, GPU_TIMING_RUNS),
+        per_run(cpu_ms, CPU_TIMING_RUNS),
+    )
+}
+
+/// Empty binning pass followed by a rendering pass through the binned tile lists.
+fn pipeline_test(gpu: &V3d, pool: &Pool) -> u8 {
+    const COLOR: u32 = 0xFFF4_B41A;
+    let mut buf = [0u8; 64];
+    let Some(len) = cl::bin_empty(
+        &mut buf,
+        TEST_W,
+        TEST_H,
+        pool.bus(TILE_ALLOC),
+        TILE_ALLOC_BYTES,
+        pool.bus(TILE_STATE),
+    ) else {
+        return GPU_TEST_CL_ERROR;
+    };
+    pool.put(BIN_CL, &buf[..len]);
+    gpu.write(reg::BPOA, pool.bus(OVERFLOW));
+    gpu.write(reg::BPOS, OVERFLOW_BYTES);
+    let status = gpu.run(0, pool.bus(BIN_CL), pool.bus(BIN_CL) + len as u32);
+    if status != GPU_TEST_OK {
+        return status;
+    }
+
+    pool.surface_fill(GUARD, SURFACE_WORDS);
+    dsb();
+    let status = gpu_fill(gpu, pool, TEST_W, TEST_H, COLOR, Some(pool.bus(TILE_ALLOC)));
+    if status != GPU_TEST_OK {
+        return status;
+    }
+    if pool.surface_matches(COLOR) {
+        GPU_TEST_OK
+    } else {
+        GPU_TEST_MISMATCH
+    }
+}
+
+fn self_test(gpu: &V3d, fb: usize, info: &mut GpuInfoPacket) {
+    gpu.write(reg::INTDIS, 0xF);
+    gpu.write(reg::INTCTL, 0xF);
+    let Some(pool) = alloc_pool(fb) else {
+        info.fill_status = GPU_TEST_NO_MEMORY;
+        return;
+    };
+    info.gpu_mem_kib = POOL_BYTES / 1024;
+    let (status, gpu_us, cpu_us) = fill_test(gpu, &pool);
+    info.fill_status = status;
+    info.fill_us = gpu_us;
+    info.cpu_fill_us = cpu_us;
+    if status == GPU_TEST_OK {
+        info.pipeline_status = pipeline_test(gpu, &pool);
+    }
+    // ERRSTAT is informative only; a failing stage already carries its status.
+    let _ = gpu.read(reg::ERRSTAT);
 }
 
 fn push_dec(buf: &mut [u8], n: &mut usize, mut v: u32) {
@@ -60,8 +333,12 @@ fn push(buf: &mut [u8], n: &mut usize, bytes: &[u8]) {
     *n += k;
 }
 
+fn print(buf: &[u8]) {
+    libdelta::print(core::str::from_utf8(buf).unwrap_or("[el0/drv-v3d] ?\n"));
+}
+
 fn log_info(info: &GpuInfoPacket) {
-    let mut buf = [0u8; 128];
+    let mut buf = [0u8; 160];
     let mut n = 0;
     if info.present == 0 {
         push(
@@ -69,22 +346,54 @@ fn log_info(info: &GpuInfoPacket) {
             &mut n,
             b"[el0/drv-v3d] V3D not available - DWM uses the CPU renderer\n",
         );
-    } else {
-        push(&mut buf, &mut n, b"[el0/drv-v3d] VideoCore IV V3D v");
-        push_dec(&mut buf, &mut n, u32::from(info.tech_version));
-        push(&mut buf, &mut n, b".");
-        push_dec(&mut buf, &mut n, u32::from(info.revision));
-        push(&mut buf, &mut n, b": ");
-        push_dec(&mut buf, &mut n, u32::from(info.slices));
-        push(&mut buf, &mut n, b" slices x ");
-        push_dec(&mut buf, &mut n, u32::from(info.qpus_per_slice));
-        push(&mut buf, &mut n, b" QPUs, VPM ");
-        push_dec(&mut buf, &mut n, u32::from(info.vpm_kib));
-        push(&mut buf, &mut n, b" KiB, ");
-        push_dec(&mut buf, &mut n, u32::from(info.clock_mhz));
-        push(&mut buf, &mut n, b" MHz (renderer: CPU until TBA-2.2)\n");
+        print(&buf[..n]);
+        return;
     }
-    libdelta::print(core::str::from_utf8(&buf[..n]).unwrap_or("[el0/drv-v3d] ?\n"));
+    push(&mut buf, &mut n, b"[el0/drv-v3d] VideoCore IV V3D v");
+    push_dec(&mut buf, &mut n, u32::from(info.tech_version));
+    push(&mut buf, &mut n, b".");
+    push_dec(&mut buf, &mut n, u32::from(info.revision));
+    push(&mut buf, &mut n, b": ");
+    push_dec(&mut buf, &mut n, u32::from(info.slices));
+    push(&mut buf, &mut n, b" slices x ");
+    push_dec(&mut buf, &mut n, u32::from(info.qpus_per_slice));
+    push(&mut buf, &mut n, b" QPUs, VPM ");
+    push_dec(&mut buf, &mut n, u32::from(info.vpm_kib));
+    push(&mut buf, &mut n, b" KiB, ");
+    push_dec(&mut buf, &mut n, u32::from(info.clock_mhz));
+    push(&mut buf, &mut n, b" MHz\n");
+    print(&buf[..n]);
+
+    n = 0;
+    push(&mut buf, &mut n, b"[el0/drv-v3d] GPU fill ");
+    push_dec(&mut buf, &mut n, TEST_W);
+    push(&mut buf, &mut n, b"x");
+    push_dec(&mut buf, &mut n, TEST_H);
+    push(&mut buf, &mut n, b": ");
+    push(
+        &mut buf,
+        &mut n,
+        test_status_name(info.fill_status).as_bytes(),
+    );
+    if info.fill_us != 0 {
+        push(&mut buf, &mut n, b" (");
+        push_dec(&mut buf, &mut n, SURFACE_W);
+        push(&mut buf, &mut n, b"x");
+        push_dec(&mut buf, &mut n, SURFACE_H);
+        push(&mut buf, &mut n, b": GPU ");
+        push_dec(&mut buf, &mut n, info.fill_us);
+        push(&mut buf, &mut n, b" us, CPU ");
+        push_dec(&mut buf, &mut n, info.cpu_fill_us);
+        push(&mut buf, &mut n, b" us)");
+    }
+    push(&mut buf, &mut n, b"; bin+render: ");
+    push(
+        &mut buf,
+        &mut n,
+        test_status_name(info.pipeline_status).as_bytes(),
+    );
+    push(&mut buf, &mut n, b"; renderer: CPU until TBA-2.3\n");
+    print(&buf[..n]);
 }
 
 #[unsafe(no_mangle)]
@@ -93,24 +402,25 @@ fn delta_main() -> usize {
         return 1;
     };
     let fb = libdelta::wait_for_service(SVC_FB);
+    let gpu = V3d {
+        regs: mmio.virt_base,
+    };
 
-    let info = match power_on(fb) {
-        Some(clock_mhz) => {
-            let ident0 = read_reg(mmio.virt_base, V3D_IDENT0);
-            let ident1 = read_reg(mmio.virt_base, V3D_IDENT1);
-            decode_ident(ident0, ident1)
-                .map(|mut i| {
-                    i.clock_mhz = clock_mhz;
-                    i
-                })
-                .unwrap_or_default()
-        }
+    let mut info = match power_on(fb) {
+        Some(clock_mhz) => decode_ident(gpu.read(V3D_IDENT0), gpu.read(V3D_IDENT1))
+            .map(|mut i| {
+                i.clock_mhz = clock_mhz;
+                i
+            })
+            .unwrap_or_default(),
         None => GpuInfoPacket::default(),
     };
-    let info = GpuInfoPacket {
-        renderer: RENDERER_CPU,
-        ..info
-    };
+    info.renderer = RENDERER_CPU;
+    info.fill_status = GPU_TEST_NOT_RUN;
+    info.pipeline_status = GPU_TEST_NOT_RUN;
+    if info.present != 0 {
+        self_test(&gpu, fb, &mut info);
+    }
     log_info(&info);
 
     let Ok(port) = libdelta::port_create(8) else {

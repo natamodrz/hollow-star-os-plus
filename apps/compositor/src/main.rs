@@ -2135,14 +2135,18 @@ fn log_dwm_renderer(uart: usize) {
         .ok()
         .and_then(|cap| libdelta::gpu_info(cap).ok())
         .unwrap_or_default();
-    let mut line = [0u8; 120];
+    let mut line = [0u8; 160];
     let mut w = BufWriter::new(&mut line);
     w.str("[el0/compositor] DWM renderer: ");
     w.str(libdelta_ui::delta_abi::gpu::renderer_name(info.renderer));
     if info.present != 0 {
         w.str(" (V3D detected: ");
         w.u32(info.qpus());
-        w.str(" QPUs; GPU composition arrives in TBA-2.2)\n");
+        w.str(" QPUs, HW fill ");
+        w.str(libdelta_ui::delta_abi::gpu::test_status_name(
+            info.fill_status,
+        ));
+        w.str("; GPU composition arrives in TBA-2.3)\n");
     } else {
         w.str(" (no V3D - software fallback)\n");
     }
