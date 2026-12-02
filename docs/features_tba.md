@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.8.0-rc.6`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.8.1-rc.6`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -111,6 +111,7 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
 - **Postęp `v0.7.18-rc.4` (`2026-12-02`, zmiana `PATCH`, prośba użytkownika):**
   - ✅ **Bateria w Topbarze tylko z UPS / czujnikiem baterii.** Nowy sterownik EL0 `drv-power` (`svc.power`) szuka na magistrali I2C złącza HAT (GPIO2/3) układów MAX1704x, BQ27441, CW2015, PiSugar 3 i INA219. Bez nich ikona baterii znika, a zegar przesuwa się w prawo; z nimi pokazuje prawdziwy procent (`+` = ładowanie). Zamiast stałego `94%`. Diagnostyka → Przegląd pokazuje „Zasilanie: UPS <układ> @0x.. N%” albo „brak UPS”. Addytywne ABI: `SyscallId::GetI2cMmioInfo = 39`, `I2cMmioInfo`, `SVC_POWER`, `MSG_POWER_STATUS = 0x801`, `PowerStatusPacket`; `Board::i2c_mmio_regions()` w HAL. Zweryfikowane w QEMU (brak UPS → ikona ukryta); wykrywania prawdziwego UPS nie sprawdzono na sprzęcie.
 - **Postęp `v0.7.18-rc.5` (`2026-12-02`, zmiana `RC` — TBA-2.1):** wykrywanie GPU VideoCore IV (`drv-v3d`, `svc.gpu`) i animacje DWM taktowane czasem; szczegóły w sekcji TBA-2.
+- **Postęp `v0.8.1-rc.6` (`2026-12-02`, zmiana `PATCH`, prośba użytkownika):** `shell.elf` przy starcie nie wypisuje już `ls /` ani pierwszej linii `/user/notes/welcome.md`; zostaje tylko test zapisu WAL DeltaFS i uruchomienie `Hello.hsapp` + kompozytora.
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 
