@@ -6,7 +6,7 @@ use core::ptr::copy_nonoverlapping;
 
 use delta_abi::{
     AudioMmioInfo, DmaPageInfo, FbMmioInfo, I2cMmioInfo, SdMmioInfo, UartKind, UartMmioInfo,
-    UsbMmioInfo, errno, vm_prot,
+    UsbMmioInfo, V3dMmioInfo, errno, vm_prot,
 };
 use hal_core::{MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr, mem::align_down, mem::align_up};
 
@@ -27,6 +27,7 @@ const USER_AUDIO_MMIO_VA: usize = 0x0000_1003_0000;
 const USER_USB_MMIO_VA: usize = 0x0000_1004_0000;
 const USER_I2C_MMIO_VA: usize = 0x0000_1005_0000;
 const USER_GPIO_MMIO_VA: usize = 0x0000_1006_0000;
+const USER_V3D_MMIO_VA: usize = 0x0000_1007_0000;
 const USER_DMA_BASE_VA: usize = 0x0000_1800_0000;
 /// Starting virtual base for dynamic per-process shared memory (`Shm`) mappings.
 const USER_SHM_BASE_VA: usize = 0x0000_2000_0000;
@@ -49,6 +50,8 @@ pub struct DeviceCaps {
     pub usb: Option<(MemoryRegion, u32)>,
     /// `(i2c_controller, gpio_block)` for `drv-power`.
     pub i2c: Option<(MemoryRegion, MemoryRegion)>,
+    /// VideoCore IV V3D register page for `drv-v3d`.
+    pub gpu: Option<MemoryRegion>,
 }
 
 impl DeviceCaps {
@@ -60,6 +63,7 @@ impl DeviceCaps {
             audio: None,
             usb: None,
             i2c: None,
+            gpu: None,
         }
     }
 }
@@ -79,6 +83,7 @@ struct ProcessControlBlock {
     audio_mmio: Option<AudioMmioInfo>,
     usb_mmio: Option<UsbMmioInfo>,
     i2c_mmio: Option<I2cMmioInfo>,
+    v3d_mmio: Option<V3dMmioInfo>,
     waiter_tid: Option<ThreadId>,
     exited: bool,
     exit_code: usize,
@@ -101,6 +106,7 @@ impl ProcessControlBlock {
             audio_mmio: None,
             usb_mmio: None,
             i2c_mmio: None,
+            v3d_mmio: None,
             waiter_tid: None,
             exited: false,
             exit_code: 0,
@@ -223,6 +229,14 @@ pub fn spawn_elf(
         None
     };
 
+    let v3d_mmio = if let Some(region) = devices.gpu {
+        Some(V3dMmioInfo {
+            virt_base: map_device_mmio(loaded.ttbr0_root, USER_V3D_MMIO_VA, region)?,
+        })
+    } else {
+        None
+    };
+
     let pid = {
         let mut table = PROCS.lock();
         let slot = table.alloc_slot().ok_or(elf::ElfError::OutOfMemory)?;
@@ -243,6 +257,7 @@ pub fn spawn_elf(
             audio_mmio,
             usb_mmio,
             i2c_mmio,
+            v3d_mmio,
             waiter_tid: None,
             exited: false,
             exit_code: 0,
@@ -406,6 +421,11 @@ pub fn audio_mmio_info(pid: u64) -> Option<AudioMmioInfo> {
 }
 
 /// Returns the isolated USB Host (`DWC2`) MMIO + IRQ info if `pid` holds USB capability.
+pub fn v3d_mmio_info(pid: u64) -> Option<V3dMmioInfo> {
+    let table = PROCS.lock();
+    table.find_by_pid(pid).and_then(|p| p.v3d_mmio)
+}
+
 pub fn i2c_mmio_info(pid: u64) -> Option<I2cMmioInfo> {
     let table = PROCS.lock();
     table.find_by_pid(pid).and_then(|p| p.i2c_mmio)
@@ -512,6 +532,7 @@ pub fn alloc_dma_page(pid: u64, ttbr0_root: PhysAddr) -> Result<DmaPageInfo, isi
             && p.audio_mmio.is_none()
             && p.sd_mmio.is_none()
             && p.usb_mmio.is_none()
+            && p.v3d_mmio.is_none()
         {
             return Err(errno::EPERM);
         }

@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.18-rc.4`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.7.18-rc.5`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -19,7 +19,7 @@ Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX
 | **TBA-0** | Naprawa klawiatury (`bug-no3`) & Myszka USB HID | W toku *(mysz w QEMU + w aplikacjach + przeciąganie, `v0.7.2-rc.3`; HW niezweryfikowany)* | Działająca klawiatura USB na fizycznym RPi 3B (`drv-kbd` / DWC2) + pełna obsługa myszki (kursor, klikanie, scroll, drag) |
 | **TBA-1** | Boot Logo, Wybór Rozdzielczości, Pulpit, Stały Topbar z menu aplikacji, Dock Start, Ubuntu & Zasilanie | Wdrożony *(QEMU zweryfikowany)* | **Boot logo** podczas startu, **wybór rozdzielczości**, czcionka proporcjonalna inspirowana **Ubuntu**, Pulpit (zegar+data), **stały Topbar** (po **lewej**: `★` z Reset/Wyłącz + menu kontekstowe otwartej aplikacji; po **prawej**: czas/data, bateria, Wi-Fi/Ethernet `<..>`, Bluetooth; brak `CYBERDECK`), Dock LD róg bliżej krawędzi (`3×3` z nazwą `Start` + przypięte), okienko Start na środku, tryb 1 aplikacji ukrywający Dock (z Topbarem), liczniki `.hsapp`/`.dkex` w `Sys Info`, blur, animacje i kolorowe ikony z głębią |
 | **TBA-1.5** | **Automatyczne powiększanie `/user` na Raspberry Pi** | Wdrożony (`v0.7.12-rc.4`) | Przy pierwszym starcie na RPi z wolnym miejscem na karcie SD (≥ 64 MiB) partycja `/user` rośnie do końca karty z paskiem postępu na ekranie startowym, po czym system się restartuje; DeltaFS v2 z grupami bitmap (brak limitu 1 GiB) |
-| **TBA-2** | DWM & Renderowanie GPU (`V3D`) | Planowany | Desktop Window Manager (`dwm`) z akceleracją sprzętową VideoCore IV (`drv-v3d`), sprzętowym blurem, kursorem, kompozycją i animacjami 60 FPS (z fallbackiem CPU pod QEMU) |
+| **TBA-2** | DWM & Renderowanie GPU (`V3D`) | W toku *(etap 2.1 `v0.7.18-rc.5`: wykrywanie V3D + animacje DWM; 2.2–2.5 planowane)* | Desktop Window Manager (`dwm`) z akceleracją sprzętową VideoCore IV (`drv-v3d`), sprzętowym blurem, kursorem, kompozycją i animacjami 60 FPS (z fallbackiem CPU pod QEMU) |
 | **TBA-3** | Framework **Neutron** (z **CSS-podobnym** stylowaniem UI) | Planowany | Wysokopoziomowy framework aplikacyjny i obiektowy runtime UI dla `.hsapp` (`libneutron.dylib`), w tym projektowanie wyglądu zbliżone do stron WWW (**CSS** layout/kolory/blur/animacje) |
 | **TBA-4** | System Multiuser (`root` & Użytkownicy) + **Ekran logowania** | Planowany | Konta `root` (`UID 0`) i użytkowników (`UID >= 1000`), pełny graficzny **ekran logowania** po Boot Logo, izolacja `/user/home/<user>` i uprawnień `Process`/`IPC`/`DeltaFS` |
 | **TBA-5** | **Sandboxing** aplikacji i izolacja zasobów | Planowany | Capability-based sandbox dla `.hsapp`: uprawnienia z manifestu (`Info.plist`), izolowane kontenery danych, kontrola dostępu do FS/IPC/sieci/urządzeń |
@@ -110,6 +110,7 @@ Użytkownik potwierdził (`2026-11-28`), że po dotychczasowych zmianach **klawi
   - ✅ **Diagnostyka → zakładka „Karta SD” (klawisz `4`):** werdykt (OK / nie rozszerzony / DeltaFS mniejszy niż partycja / brak CSD), zapis ostatniego rozszerzenia (`os.cfg`: `grow_st`, `grow_from`, `grow_to`), typ karty (SDSC / SDHC-SDXC, wersja CSD), proporcjonalna mapa całej karty oraz tabela partycji (początek, rozmiar, zajętość systemu plików) z wierszem „Nieprzydzielone”. Nowy komunikat ABI `MSG_VFS_SD_LAYOUT = 0x30A` (`SdLayoutPacket`, `SdPartEntry`, `sd_role`), wyłącznie addytywny.
 - **Postęp `v0.7.18-rc.4` (`2026-12-02`, zmiana `PATCH`, prośba użytkownika):**
   - ✅ **Bateria w Topbarze tylko z UPS / czujnikiem baterii.** Nowy sterownik EL0 `drv-power` (`svc.power`) szuka na magistrali I2C złącza HAT (GPIO2/3) układów MAX1704x, BQ27441, CW2015, PiSugar 3 i INA219. Bez nich ikona baterii znika, a zegar przesuwa się w prawo; z nimi pokazuje prawdziwy procent (`+` = ładowanie). Zamiast stałego `94%`. Diagnostyka → Przegląd pokazuje „Zasilanie: UPS <układ> @0x.. N%” albo „brak UPS”. Addytywne ABI: `SyscallId::GetI2cMmioInfo = 39`, `I2cMmioInfo`, `SVC_POWER`, `MSG_POWER_STATUS = 0x801`, `PowerStatusPacket`; `Board::i2c_mmio_regions()` w HAL. Zweryfikowane w QEMU (brak UPS → ikona ukryta); wykrywania prawdziwego UPS nie sprawdzono na sprzęcie.
+- **Postęp `v0.7.18-rc.5` (`2026-12-02`, zmiana `RC` — TBA-2.1):** wykrywanie GPU VideoCore IV (`drv-v3d`, `svc.gpu`) i animacje DWM taktowane czasem; szczegóły w sekcji TBA-2.
 - **Kryterium akceptacji:**
   - Potwierdzone przez użytkownika działanie fizycznej klawiatury USB (Redragon i standardowe HID) oraz myszki USB na prawdziwym Raspberry Pi 3B + przejście `./delta.sh ci` i testów HID w QEMU (oraz podbicie ostatniej liczby wersji o `+1` zgodnie z regułą poprawek).
 
@@ -167,7 +168,7 @@ Obraz karty SD (`tools/mk_sdcard.py`, 64 MiB) nagrany na większą kartę zostaw
 
 ---
 
-### TBA-2 — DWM (Desktop Window Manager) & Grafika renderowana przez GPU *(Planowany)*
+### TBA-2 — DWM (Desktop Window Manager) & Grafika renderowana przez GPU *(W toku)*
 Wprowadzenie pełnoprawnego **DWM** oraz sprzętowego potoku renderowania GPU dla uzyskania maksymalnej płynności animacji, kursora i rozmyć:
 
 - **Serwer GPU (`drivers/drv-v3d`):**
@@ -179,6 +180,17 @@ Wprowadzenie pełnoprawnego **DWM** oraz sprzętowego potoku renderowania GPU dl
   - Integracja z harmonogramem czasu rzeczywistego/Display (`Priority::DISPLAY = 15..25`) zsynchronizowana z `VSync` (`drv-fb`).
 - **Kryterium akceptacji:**
   - DWM uruchamia się i przechodzi `./delta.sh ci` w trybie fallback w QEMU `raspi3b`, a na fizycznym Raspberry Pi 3B wykonuje kompozycję i blur za pośrednictwem `drv-v3d` bez rwania klatek przy animacjach.
+- **Podział na etapy (reguła wielu promptów):**
+  - ✅ **TBA-2.1 — Wykrywanie GPU + fundament animacji DWM (`v0.7.18-rc.5`, `2026-12-02`):**
+    - Nowy sterownik EL0 `drivers/drv-v3d` (`svc.gpu`, `Priority::DISPLAY`) z mapowaniem rejestrów V3D przez `Board::gpu_mmio_region()` (adres tylko w crate płytki). Blok jest włączany przez firmware (`drv-fb`: `MSG_FB_V3D_POWER`, tagi `ENABLE_QPU` + `GET_CLOCK_RATE`), a `V3D_IDENT0/1` są czytane dopiero po potwierdzeniu. Wynik: wersja, slice'y × QPU, TMU, VPM, zegar.
+    - Wybór renderera: `RENDERER_CPU` (QEMU zawsze, RPi do czasu etapu 2.2). Log kompozytora `DWM renderer: ...` i linia „GPU” w Diagnostyce → Przegląd.
+    - `libdelta_ui::anim`: `Tween`, `Easing`, `FrameClock` (16 ms, bez nadrabiania spóźnionych klatek), `animate()`; testy hosta.
+    - DWM w kompozytorze: rozwijanie menu z Topbara (140 ms), rosnące modale About / `F1` (170 ms), miękkie cienie pod menu i modalami; każda klatka prezentuje tylko prostokąt animacji.
+    - Zweryfikowane w QEMU (CPU fallback, zrzuty klatek pośrednich). **Wykrywanie V3D na RPi 3B niezweryfikowane.**
+  - **TBA-2.2 — Pierwsze zadania V3D (control lists):** pamięć GPU z mailboxa (`MEM_ALLOC 0x3000C` / `LOCK 0x3000D`), binning + rendering control list (`CT0CA/CT0EA`, `CT1CA/CT1EA`), alokacja pamięci kafelków, zadanie „clear + store tile buffer” do bufora w pamięci → sprzętowe wypełnianie prostokątów; oczekiwanie na zakończenie (liczniki `BFC`/`RFC` lub IRQ V3D), timeout i powrót do CPU przy błędzie. Kryterium: na RPi 3B `drv-v3d` wypełnia bufor testowy, wynik porównany z CPU.
+  - **TBA-2.3 — Kompozycja na GPU:** stan NV shader + prosty shader fragmentów QPU (tekstura z TMU), blit powierzchni aplikacji i nakładek z alfą przez `svc.gpu`; kompozytor przełącza się na `RENDERER_V3D`, gdy test samosprawdzający przejdzie.
+  - **TBA-2.4 — Blur i cienie na GPU:** wieloprzebiegowy blur Kawase (TMU), cienie i frosted panele bez obciążania CPU.
+  - **TBA-2.5 — VSync i 60 FPS wszędzie:** podwójne buforowanie przez przesunięcie wirtualnego bufora (`SET_VIRTUAL_OFFSET`) zsynchronizowane z odświeżaniem, animacje okna Start / Docka w Launcherze i przejścia do pełnego ekranu aplikacji na `libdelta_ui::anim`.
 
 ---
 

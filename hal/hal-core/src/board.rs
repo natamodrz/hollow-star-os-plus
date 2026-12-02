@@ -97,6 +97,11 @@ pub trait Board {
         None
     }
 
+    /// Returns the GPU (VideoCore IV `V3D`) register page for `drv-v3d`. `None` = no GPU block.
+    fn gpu_mmio_region(&self) -> Option<MemoryRegion> {
+        None
+    }
+
     /// Wakes secondary CPU core `core_id` (`1..cpu_count`) to begin executing at
     /// physical address `entry_phys`.
     fn wake_secondary_core(&self, core_id: usize, entry_phys: usize) -> Result<(), SmpError>;

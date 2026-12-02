@@ -9,7 +9,7 @@
 use board_raspi3b::{
     ARM_LOCAL_BASE, ARM_LOCAL_SIZE, ActiveConsole, BSC1_BASE, EMMC_BASE, EMMC_IRQ, GPIO_BASE,
     MAILBOX_BASE, PERIPHERAL_BASE, PERIPHERAL_SIZE, PWM_BASE, Raspi3bBoard, USB_DWC2_BASE,
-    USB_DWC2_IRQ, USB_DWC2_SIZE, VC_BUS_ALIAS_OFFSET, bcm2837_reboot, bcm2837_shutdown,
+    USB_DWC2_IRQ, USB_DWC2_SIZE, V3D_BASE, VC_BUS_ALIAS_OFFSET, bcm2837_reboot, bcm2837_shutdown,
     bcm2837_wake_secondary_core, halt_forever, irq, timer,
 };
 use hal_core::{Board, BoardInfo, MemoryKind, MemoryRegion, PAGE_SIZE, SmpError};
@@ -137,6 +137,14 @@ impl Board for Raspi02wBoard {
         Some((
             MemoryRegion::new(USB_DWC2_BASE, USB_DWC2_SIZE, MemoryKind::DeviceMmio),
             USB_DWC2_IRQ,
+        ))
+    }
+
+    fn gpu_mmio_region(&self) -> Option<MemoryRegion> {
+        Some(MemoryRegion::new(
+            V3D_BASE,
+            PAGE_SIZE,
+            MemoryKind::DeviceMmio,
         ))
     }
 

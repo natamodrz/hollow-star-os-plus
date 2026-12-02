@@ -37,6 +37,7 @@ static DRV_FB_ELF: &[u8] = include_bytes!(env!("DRV_FB_ELF"));
 static DRV_AUDIO_ELF: &[u8] = include_bytes!(env!("DRV_AUDIO_ELF"));
 static DRV_KBD_ELF: &[u8] = include_bytes!(env!("DRV_KBD_ELF"));
 static DRV_POWER_ELF: &[u8] = include_bytes!(env!("DRV_POWER_ELF"));
+static DRV_V3D_ELF: &[u8] = include_bytes!(env!("DRV_V3D_ELF"));
 static VFSD_ELF: &[u8] = include_bytes!(env!("VFSD_ELF"));
 static INIT_ELF: &[u8] = include_bytes!(env!("INIT_ELF"));
 
@@ -200,7 +201,7 @@ pub extern "C" fn kernel_main(dtb_ptr: usize) -> ! {
         );
         let _ = writeln!(
             out,
-            "[el0]  Starting EL0 servers (drv-uart, drv-sd, vfsd, drv-fb, drv-audio, drv-kbd, drv-power, init)..."
+            "[el0]  Starting EL0 servers (drv-uart, drv-sd, vfsd, drv-fb, drv-audio, drv-kbd, drv-power, drv-v3d, init)..."
         );
     }
     active_board.console().flush();
@@ -271,6 +272,19 @@ pub extern "C" fn kernel_main(dtb_ptr: usize) -> ! {
         },
     )
     .expect("spawn EL0 drv-kbd server");
+
+    // VideoCore IV GPU server (TBA-2): identifies V3D; the DWM falls back to the CPU without it.
+    if let Some(gpu) = active_board.gpu_mmio_region() {
+        let _ = proc::spawn_elf(
+            "drv-v3d",
+            DRV_V3D_ELF,
+            Priority::DISPLAY,
+            DeviceCaps {
+                gpu: Some(gpu),
+                ..DeviceCaps::none()
+            },
+        );
+    }
 
     // UPS / battery fuel gauge prober (optional hardware: only spawned when the board has an
     // I2C header bus).

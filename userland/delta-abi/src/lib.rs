@@ -2,6 +2,7 @@
 
 //! Shared Delta Kernel <-> EL0 Userspace ABI definitions.
 
+pub mod gpu;
 pub mod hid;
 pub mod power;
 pub mod sd;
@@ -22,6 +23,8 @@ pub const SVC_KBD: &str = "svc.kbd";
 pub const SVC_DESKTOP: &str = "svc.desktop";
 /// Service name registered by the UPS / battery fuel-gauge server (`drv-power`).
 pub const SVC_POWER: &str = "svc.power";
+/// Service name registered by the VideoCore IV GPU server (`drv-v3d`).
+pub const SVC_GPU: &str = "svc.gpu";
 
 /// IPC message tag asking `drv-uart` to write payload bytes to the serial console.
 pub const MSG_UART_WRITE: u64 = 1;
@@ -59,6 +62,9 @@ pub const MSG_VFS_ACK: u64 = 0x3FF;
 pub const MSG_FB_GET_INFO: u64 = 0x401;
 pub const MSG_FB_PRESENT: u64 = 0x402;
 pub const MSG_FB_SET_MODE: u64 = 0x403;
+/// Powers the V3D GPU block on through the firmware mailbox (`drv-v3d` -> `drv-fb`). Reply:
+/// `status` `0` = powered, negative = not available; `width` = V3D clock in MHz (`0` = unknown).
+pub const MSG_FB_V3D_POWER: u64 = 0x404;
 pub const MSG_FB_ACK: u64 = 0x4FF;
 
 /// Audio server IPC opcodes (`svc.audio`).
@@ -141,6 +147,7 @@ pub enum SyscallId {
     ShmAllowPort = 41,
     ShmMap = 42,
     ShmUnmap = 43,
+    GetV3dMmioInfo = 44,
     /// Mach-like dynamic virtual page allocator (`mach_vm_allocate`): `x0 = num_pages`.
     VmAllocate = 50,
     /// Mach-like W^X page protection updater (`mach_vm_protect`): `x0 = va, x1 = pages, x2 = vm_prot`.
@@ -175,6 +182,7 @@ impl SyscallId {
             37 => Some(Self::GetAudioMmioInfo),
             38 => Some(Self::GetUsbMmioInfo),
             39 => Some(Self::GetI2cMmioInfo),
+            44 => Some(Self::GetV3dMmioInfo),
             40 => Some(Self::ShmCreate),
             41 => Some(Self::ShmAllowPort),
             42 => Some(Self::ShmMap),
@@ -204,6 +212,8 @@ pub mod errno {
     pub const EAGAIN: isize = -11;
     pub const ENOMEM: isize = -12;
     pub const EFAULT: isize = -14;
+    /// No such device (e.g. GPU block not powered / not emulated).
+    pub const ENODEV: isize = -19;
     pub const EINVAL: isize = -22;
     pub const ENOSYS: isize = -38;
 }
@@ -359,6 +369,13 @@ pub struct UsbMmioInfo {
     pub virt_base: usize,
     pub irq_num: u32,
     pub _pad: u32,
+}
+
+/// VideoCore IV V3D register page returned to `drv-v3d`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct V3dMmioInfo {
+    pub virt_base: usize,
 }
 
 /// HAT I2C controller + GPIO block capability returned to `drv-power`.

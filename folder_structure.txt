@@ -32,16 +32,18 @@ hollow-star-os-plus/
 │   ├── drv-sd/               # Sterownik SD / eMMC (EL0, svc.sd, Arasan EMMC + IRQ 62)
 │   ├── drv-audio/            # Serwer Audio Real-Time (EL0, Priority 110, svc.audio)
 │   ├── drv-kbd/              # Serwer USB HID Keyboard + Mysz/Tablet (EL0, DWC2 DMA + hub, svc.kbd)
+│   ├── drv-v3d/              # Serwer GPU VideoCore IV (EL0, V3D IDENT przez mailbox drv-fb, svc.gpu; TBA-2)
 │   └── drv-power/            # Serwer UPS / czujnika baterii (EL0, I2C1 HAT, MAX1704x/BQ27441/CW2015/PiSugar3/INA219, svc.power)
 ├── fs/                       # Serwer VFS + systemy plików (MBR, FAT32/VFAT, DeltaFS WAL, ext2, /dev, /proc)
 ├── userland/
 │   ├── delta-abi/            # Współdzielone numery syscalli (w tym Mach VmAllocate=50, VmProtect=51) i IPC/Shm (no_std)
+│   │   ├── src/gpu.rs        # ABI svc.gpu (GpuInfoPacket) + dekoder V3D_IDENT0/1 (testy hosta)
 │   │   ├── src/power.rs      # ABI svc.power (PowerStatusPacket) + dekodery rejestrow fuel gauge (testy hosta)
 │   │   ├── src/hid.rs        # Parser HID Report Descriptor + dekoder Boot Mouse (PointerPacket, testy hosta)
 │   │   └── src/sd.rs         # Dekoder pojemnosci z CSD (SDSC v1 / SDHC-SDXC v2) + flagi MSG_SD_INFO (testy hosta)
 │   ├── libdelta/             # Syscalle (svc #0), IPC, Shm, VFS API, linker dyld (.dylib) i parser Info.plist (.dkex)
 │   ├── dylibs/               # Współdzielone biblioteki dynamiczne ET_DYN ELF64 (libdelta_kit.dylib -> /system/lib/)
-│   ├── libdelta-ui/          # Współdzielona biblioteka UI: zaokrąglenia/blur/animacje (`fx.rs`), logo Bezier, Ubuntu + Monospace 8x14, kursor myszy (`cursor.rs`), tapeta/suwak/hit-test (`widgets.rs`), edycja tekstu z kursorem i zaznaczeniem (`textedit.rs`), schematy kolorów akcentu i kolory kursora (`theme.rs`)
+│   ├── libdelta-ui/          # Współdzielona biblioteka UI: zaokrąglenia/blur/animacje (`fx.rs`), logo Bezier, Ubuntu + Monospace 8x14, kursor myszy (`cursor.rs`), tapeta/suwak/hit-test (`widgets.rs`), edycja tekstu z kursorem i zaznaczeniem (`textedit.rs`), schematy kolorów akcentu i kolory kursora (`theme.rs`), animacje DWM taktowane czasem (`anim.rs`: `Tween`, `FrameClock`, `animate`)
 │   ├── init/                 # Pierwszy proces EL0 (rola launchd): sprawdza serwery, ładuje DeltaDiag.dkex i startuje shell.elf
 │   └── shell/                # Nadzorca sesji ładujący i podtrzymujący kompozytor z /system DeltaFS
 └── apps/

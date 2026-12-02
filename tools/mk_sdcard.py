@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds a 3-partition MBR SD card image for Hollow Star OS+ (`v0.7.18-rc.4`):
+"""Builds a 3-partition MBR SD card image for Hollow Star OS+ (`v0.7.18-rc.5`):
   1. Partition 1 (`0x0C` FAT32/VFAT) -> `/boot`   (firmware boot files, config.txt, kernel8.img)
   2. Partition 2 (`0xDF` DeltaFS)    -> `/system` (shell.elf, compositor.elf, modular .hsapp bundles)
   3. Partition 3 (`0xDF` DeltaFS)    -> `/user`   (notes, config, media, user apps + free tail/expand)
@@ -529,6 +529,7 @@ def build_image(
         ("DeltaAudio.dkex", "com.hollowstar.dkex.audio", "svc.audio", 110, "drv-audio"),
         ("DeltaKbd.dkex", "com.hollowstar.dkex.kbd", "svc.kbd", 20, "drv-kbd"),
         ("DeltaPower.dkex", "com.hollowstar.dkex.power", "svc.power", 5, "drv-power"),
+        ("DeltaV3D.dkex", "com.hollowstar.dkex.v3d", "svc.gpu", 15, "drv-v3d"),
     ):
         bpath = userland_dir / bin_file
         _add_dkex(
@@ -548,7 +549,7 @@ def build_image(
         "Hello.hsapp",
         bins["hello"],
         "info.txt",
-        b"Hello.hsapp v0.7.18-rc.4 (.hsapp bundle verified on System DeltaFS!)",
+        b"Hello.hsapp v0.7.18-rc.5 (.hsapp bundle verified on System DeltaFS!)",
     )
     _add_hsapp(
         sysfs,
@@ -556,7 +557,7 @@ def build_image(
         "Setup.hsapp",
         bins["setup"],
         "info.txt",
-        b"Hollow Star OS+ 1st Setup Wizard v0.7.18-rc.4",
+        b"Hollow Star OS+ 1st Setup Wizard v0.7.18-rc.5",
     )
     _add_hsapp(
         sysfs,
@@ -564,7 +565,7 @@ def build_image(
         "Launcher.hsapp",
         bins["launcher"],
         "info.txt",
-        b"Hollow Star OS+ App Grid Launcher v0.7.18-rc.4",
+        b"Hollow Star OS+ App Grid Launcher v0.7.18-rc.5",
     )
     _add_hsapp(
         sysfs,
@@ -572,7 +573,7 @@ def build_image(
         "Terminal.hsapp",
         bins["terminal"],
         "info.txt",
-        b"Hollow Star OS+ Terminal Emulator v0.7.18-rc.4",
+        b"Hollow Star OS+ Terminal Emulator v0.7.18-rc.5",
     )
     _add_hsapp(
         sysfs,
@@ -580,7 +581,7 @@ def build_image(
         "Apps.hsapp",
         bins["hollow-star"],
         "banner.txt",
-        b"Hollow Star OS+ v0.7.18-rc.4 / Core Applications Suite",
+        b"Hollow Star OS+ v0.7.18-rc.5 / Core Applications Suite",
     )
     sysfs.write_to_image(img)
 

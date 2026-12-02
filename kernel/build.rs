@@ -36,6 +36,8 @@ fn main() {
         "drivers/drv-kbd/Cargo.toml",
         "drivers/drv-power/src/main.rs",
         "drivers/drv-power/Cargo.toml",
+        "drivers/drv-v3d/src/main.rs",
+        "drivers/drv-v3d/Cargo.toml",
         "fs/src/lib.rs",
         "fs/src/main.rs",
         "fs/src/deltafs.rs",
@@ -101,6 +103,8 @@ fn main() {
             "drv-kbd",
             "--package",
             "drv-power",
+            "--package",
+            "drv-v3d",
             "--package",
             "vfs-server",
             "--package",
@@ -192,6 +196,10 @@ fn main() {
     println!(
         "cargo:rustc-env=DRV_POWER_ELF={}",
         elf_dir.join("drv-power").display()
+    );
+    println!(
+        "cargo:rustc-env=DRV_V3D_ELF={}",
+        elf_dir.join("drv-v3d").display()
     );
     println!(
         "cargo:rustc-env=VFSD_ELF={}",

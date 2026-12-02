@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use delta_abi::{
     AudioMmioInfo, FbMmioInfo, I2cMmioInfo, IpcMessage, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
-    SdMmioInfo, SysCaps, SyscallId, UartMmioInfo, UsbMmioInfo, errno,
+    SdMmioInfo, SysCaps, SyscallId, UartMmioInfo, UsbMmioInfo, V3dMmioInfo, errno,
 };
 use hal_core::{InterruptController, PAGE_SIZE, Timer};
 
@@ -221,6 +221,15 @@ pub fn dispatch(tf: &TrapFrame) -> isize {
                 return errno::EPERM;
             };
             match copy_struct_to_user::<UsbMmioInfo>(ttbr0, a0, &info) {
+                Ok(()) => 0,
+                Err(e) => e,
+            }
+        }
+        SyscallId::GetV3dMmioInfo => {
+            let Some(info) = proc::v3d_mmio_info(pid) else {
+                return errno::EPERM;
+            };
+            match copy_struct_to_user::<V3dMmioInfo>(ttbr0, a0, &info) {
                 Ok(()) => 0,
                 Err(e) => e,
             }

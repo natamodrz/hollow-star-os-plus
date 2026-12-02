@@ -15,6 +15,7 @@
 //!   dropdowns and overlays, and forwards other clicks / wheel steps to the active app
 //!   (`KeyCode::PointerClick` / `KeyCode::Scroll`).
 
+use libdelta_ui::anim::{Easing, animate, lerp_q16};
 use libdelta_ui::delta_abi::SVC_POWER;
 use libdelta_ui::delta_abi::power::{POWER_FLAG_CHARGING, PowerStatusPacket};
 use libdelta_ui::delta_abi::{
@@ -34,8 +35,8 @@ use libdelta_ui::gfx::{
 };
 use libdelta_ui::{
     ArcSharpStyle, BufWriter, CursorSprite, OsConfig, PointerTracker, Rect, draw_battery_icon,
-    draw_bluetooth_icon, draw_network_icon, draw_power_icon, ease_out_cubic, measure_ubuntu,
-    sleep_ms, tr,
+    draw_bluetooth_icon, draw_network_icon, draw_power_icon, draw_soft_shadow, ease_out_cubic,
+    measure_ubuntu, sleep_ms, tr,
 };
 
 const MAX_APP_MENUS: usize = 3;
@@ -43,6 +44,14 @@ const MAX_MENU_ITEMS: usize = 6;
 const MAX_MENU_LABEL: usize = 32;
 
 const SYS_ACT_PRIMARY: u8 = 240;
+/// DWM (TBA-2): dropdown menus unroll from the Topbar over this many milliseconds.
+const MENU_ANIM_MS: u64 = 140;
+/// DWM: modal panels (About, `F1` help) grow open over this many milliseconds.
+const PANEL_ANIM_MS: u64 = 170;
+/// DWM: soft drop shadow under menus and modals.
+const SHADOW_SPREAD: i32 = 10;
+const SHADOW_STRENGTH: u8 = 90;
+
 /// How often the Topbar asks `svc.power` for the battery state.
 const POWER_POLL_MS: u64 = 5_000;
 const SYS_ACT_ABOUT: u8 = 241;
@@ -161,6 +170,7 @@ fn delta_main() -> usize {
         uart,
         "[el0/compositor] Desktop compositor ready (svc.desktop, USB HID kbd, Ubuntu UI).\n",
     );
+    log_dwm_renderer(uart);
 
     let mut current_exec = [0u8; 64];
     let initial_path = if comp.cfg.setup_done {
@@ -1098,11 +1108,14 @@ impl CompositorState {
 
         self.draw_persistent_topbar(fb_canvas);
         if self.menu_open {
+            self.draw_panel_shadow(fb_canvas, self.dropdown_rect());
             self.draw_topbar_dropdown(fb_canvas);
         } else if self.about_open {
+            self.draw_panel_shadow(fb_canvas, self.about_rect());
             self.draw_about_modal(fb_canvas);
         }
         if self.help_open {
+            self.draw_panel_shadow(fb_canvas, self.help_rect());
             self.draw_help_overlay(fb_canvas);
         }
         if self.usb_diag.show {
@@ -1348,12 +1361,15 @@ impl CompositorState {
         }
     }
 
-    fn draw_about_modal(&self, c: &mut Canvas) {
-        let w = 360.min(c.width as i32 - 40);
+    fn about_rect(&self) -> Rect {
+        let w = 360.min(self.fb_w as i32 - 40);
         let h = 160;
-        let x = (c.width as i32 - w) / 2;
-        let y = (c.height as i32 - h) / 2;
-        let rect = Rect::new(x, y, w, h);
+        Rect::new((self.fb_w as i32 - w) / 2, (self.fb_h as i32 - h) / 2, w, h)
+    }
+
+    fn draw_about_modal(&self, c: &mut Canvas) {
+        let rect = self.about_rect();
+        let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
         if let Some(scratch) = self.blur_scratch() {
             c.draw_frosted_box(
                 rect,
@@ -1402,30 +1418,107 @@ impl CompositorState {
         Rect::new((self.fb_w as i32 - w) / 2, (self.fb_h as i32 - h) / 2, w, h)
     }
 
-    fn animate_help_reveal(&self, fb_canvas: &mut Canvas) {
-        let r = self.help_rect();
-        if let Some(scratch) = self.blur_scratch() {
-            fb_canvas.blur_tinted(r, self.blur_r(), PANEL, 165, scratch);
+    /// DWM: screen area touched by panel `r` including its drop shadow (below the Topbar).
+    fn shadow_area(&self, r: Rect) -> Rect {
+        let pad = SHADOW_SPREAD + 4;
+        let x0 = (r.x - pad).max(0);
+        let y0 = (r.y - pad).max(BAR_H as i32);
+        let x1 = (r.x + r.w + pad).min(self.fb_w as i32);
+        let y1 = (r.y + r.h + pad).min(self.fb_h as i32);
+        Rect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
+    }
+
+    /// DWM: copies the app surface back into `area` of the frame (clears it without an app).
+    fn restore_app_area(&self, c: &mut Canvas, child_shm: Option<(u64, usize)>, area: Rect) {
+        let fw = self.fb_w;
+        let x0 = area.x.clamp(0, fw as i32) as usize;
+        let x1 = (area.x + area.w).clamp(0, fw as i32) as usize;
+        let y0 = area.y.clamp(0, self.fb_h as i32) as usize;
+        let y1 = (area.y + area.h).clamp(0, self.fb_h as i32) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
         }
-        let cx = r.x + r.w / 2;
-        let cy = r.y + r.h / 2;
-        for step in 1..=3u32 {
-            let p = (ease_out_cubic((step * 65_536) / 3) >> 8) as i32;
-            let cur_w = 120 + ((r.w - 120) * p) / 255;
-            let cur_h = 64 + ((r.h - 64) * p) / 255;
+        let Some((_, app_va)) = child_shm else {
+            c.fill_rect(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32, BG);
+            return;
+        };
+        // SAFETY: `app_va` was mapped and verified to hold at least `fb_w * fb_h * 4` bytes.
+        let src = unsafe { core::slice::from_raw_parts(app_va as *const u32, fw * self.fb_h) };
+        let dst = c.pixels_mut();
+        for row in y0..y1 {
+            dst[row * fw + x0..row * fw + x1].copy_from_slice(&src[row * fw + x0..row * fw + x1]);
+        }
+    }
+
+    /// DWM: soft drop shadow around panel `r` (pixels inside the panel are left alone).
+    fn draw_panel_shadow(&self, c: &mut Canvas, r: Rect) {
+        let (w, h) = (c.width, c.height);
+        draw_soft_shadow(
+            c.pixels_mut(),
+            w,
+            h,
+            r,
+            ArcSharpStyle::modal(),
+            SHADOW_SPREAD,
+            SHADOW_STRENGTH,
+        );
+    }
+
+    /// DWM: unrolls the open dropdown from the Topbar, presenting only its area each frame.
+    fn animate_menu_open(&mut self, fb_canvas: &mut Canvas, child_shm: Option<(u64, usize)>) {
+        if !self.menu_open || child_shm.is_none() {
+            return;
+        }
+        let r = self.dropdown_rect();
+        let area = self.shadow_area(r);
+        fb_canvas.set_origin(0, 0);
+        self.cursor.erase(fb_canvas);
+        let this = &*self;
+        animate(MENU_ANIM_MS, Easing::OutCubic, |p| {
+            this.restore_app_area(fb_canvas, child_shm, area);
+            this.draw_topbar_dropdown(fb_canvas);
+            let vis_h = lerp_q16(r.h.min(16), r.h, p);
+            let cut = r.y + vis_h;
+            this.restore_app_area(
+                fb_canvas,
+                child_shm,
+                Rect::new(area.x, cut, area.w, area.y + area.h - cut),
+            );
+            this.draw_panel_shadow(fb_canvas, Rect::new(r.x, r.y, r.w, vis_h));
+            this.flush_fb_rect(this.cfg.brightness, Some((area.x, area.y, area.w, area.h)));
+        });
+    }
+
+    /// DWM: grows a modal panel from 60 % to its full size around its centre.
+    fn animate_panel_grow(
+        &mut self,
+        fb_canvas: &mut Canvas,
+        child_shm: Option<(u64, usize)>,
+        r: Rect,
+    ) {
+        let area = self.shadow_area(r);
+        fb_canvas.set_origin(0, 0);
+        self.cursor.erase(fb_canvas);
+        let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
+        let this = &*self;
+        animate(PANEL_ANIM_MS, Easing::OutCubic, |p| {
+            this.restore_app_area(fb_canvas, child_shm, area);
+            let w = lerp_q16(r.w * 3 / 5, r.w, p);
+            let h = lerp_q16(r.h * 3 / 5, r.h, p);
+            let cur = Rect::new(cx - w / 2, cy - h / 2, w, h);
+            this.draw_panel_shadow(fb_canvas, cur);
             fb_canvas.draw_arc_box(
-                cx - cur_w / 2,
-                cy - cur_h / 2,
-                cur_w,
-                cur_h,
+                cur.x,
+                cur.y,
+                cur.w,
+                cur.h,
                 ArcSharpStyle::modal(),
                 PANEL,
                 ACCENT_YELLOW,
                 ACCENT_AMBER,
             );
-            self.flush_fb(self.cfg.brightness);
-            sleep_ms(12);
-        }
+            this.flush_fb_rect(this.cfg.brightness, Some((area.x, area.y, area.w, area.h)));
+        });
     }
 
     fn draw_help_overlay(&self, c: &mut Canvas) {
@@ -1547,7 +1640,11 @@ impl CompositorState {
             self.menu_open = false;
             self.about_open = false;
             if self.help_open {
-                self.animate_help_reveal(fb_canvas);
+                // Settle the frame without menus / About, then grow the panel over it.
+                self.help_open = false;
+                self.composite_and_present(fb_canvas, child_shm);
+                self.help_open = true;
+                self.animate_panel_grow(fb_canvas, child_shm, self.help_rect());
             }
             self.composite_and_present(fb_canvas, child_shm);
             return PollOutcome::None;
@@ -1584,6 +1681,7 @@ impl CompositorState {
             self.menu_open = !self.menu_open;
             self.menu_sel = 0;
             self.menu_item_sel = 0;
+            self.animate_menu_open(fb_canvas, child_shm);
             self.composite_and_present(fb_canvas, child_shm);
             return PollOutcome::None;
         }
@@ -1643,7 +1741,10 @@ impl CompositorState {
                     return PollOutcome::SwitchApp("/system/apps/Launcher.hsapp/exec", 0);
                 }
                 SYS_ACT_ABOUT => {
+                    // Settle the frame without the closed menu, then grow the panel over it.
+                    self.composite_and_present(fb_canvas, child_shm);
                     self.about_open = true;
+                    self.animate_panel_grow(fb_canvas, child_shm, self.about_rect());
                     self.composite_and_present(fb_canvas, child_shm);
                     return PollOutcome::None;
                 }
@@ -1816,6 +1917,7 @@ impl CompositorState {
             self.menu_open = true;
             self.menu_sel = tab;
             self.menu_item_sel = 0;
+            self.animate_menu_open(fb_canvas, child_shm);
             self.composite_and_present(fb_canvas, child_shm);
             return PollOutcome::None;
         }
@@ -2025,4 +2127,24 @@ fn user_partition_mib(vfs: usize) -> u32 {
             .find(|p| p.role == libdelta_ui::delta_abi::sd_role::USER)
             .map_or(0, |p| p.sectors / 2048)
     })
+}
+
+/// Logs which path composes DWM frames (`svc.gpu`; the CPU renderer when no V3D is usable).
+fn log_dwm_renderer(uart: usize) {
+    let info = libdelta::service_lookup(libdelta_ui::delta_abi::SVC_GPU)
+        .ok()
+        .and_then(|cap| libdelta::gpu_info(cap).ok())
+        .unwrap_or_default();
+    let mut line = [0u8; 120];
+    let mut w = BufWriter::new(&mut line);
+    w.str("[el0/compositor] DWM renderer: ");
+    w.str(libdelta_ui::delta_abi::gpu::renderer_name(info.renderer));
+    if info.present != 0 {
+        w.str(" (V3D detected: ");
+        w.u32(info.qpus());
+        w.str(" QPUs; GPU composition arrives in TBA-2.2)\n");
+    } else {
+        w.str(" (no V3D - software fallback)\n");
+    }
+    libdelta::print_via(uart, w.as_str());
 }

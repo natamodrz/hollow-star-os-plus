@@ -8,8 +8,8 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 
 use libdelta::delta_abi::{
-    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_MODE, SVC_FB,
-    errno, pack_msg, unpack_msg,
+    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_MODE,
+    MSG_FB_V3D_POWER, SVC_FB, errno, pack_msg, unpack_msg,
 };
 
 const FB_WIDTH: u32 = 640;
@@ -36,6 +36,12 @@ const TAG_ALLOC_BUFFER: u32 = 0x0004_0001;
 const TAG_GET_PITCH: u32 = 0x0004_0008;
 const TAG_GET_TEMP: u32 = 0x0003_0006;
 const TAG_SET_POWER_STATE: u32 = 0x0002_8001;
+/// Firmware "enable QPU" tag: powers and clocks the V3D block (value `1` = on).
+const TAG_ENABLE_QPU: u32 = 0x0003_0012;
+const TAG_GET_CLOCK_RATE: u32 = 0x0003_0002;
+const CLOCK_ID_V3D: u32 = 5;
+/// Tag response marker in the value-length word.
+const TAG_RESPONSE: u32 = 1 << 31;
 
 struct MailboxFb {
     mbox_va: usize,
@@ -256,6 +262,51 @@ impl MailboxFb {
         42_000
     }
 
+    /// Powers V3D on (`TAG_ENABLE_QPU`) and reads its clock. Returns `Some(clock_mhz)` only when
+    /// the firmware answered the enable tag with a response and status `0` (QEMU leaves the tag
+    /// unanswered, so V3D stays "not available" there).
+    fn power_on_v3d(&mut self) -> Option<u32> {
+        if !self.hw_active {
+            return None;
+        }
+        let dma = self.dma_va as *mut u32;
+        // SAFETY: `dma` maps a 4 KiB DMA page; indices 2..=14 are inside it.
+        unsafe {
+            write_volatile(dma.add(2), TAG_ENABLE_QPU);
+            write_volatile(dma.add(3), 4);
+            write_volatile(dma.add(4), 4);
+            write_volatile(dma.add(5), 1);
+            write_volatile(dma.add(6), TAG_GET_CLOCK_RATE);
+            write_volatile(dma.add(7), 8);
+            write_volatile(dma.add(8), 4);
+            write_volatile(dma.add(9), CLOCK_ID_V3D);
+            write_volatile(dma.add(10), 0);
+            write_volatile(dma.add(11), 0);
+        }
+        if !self.call_property(12) {
+            return None;
+        }
+        // SAFETY: reading the response words of the two tags written above.
+        let (enable_len, enable_status, clock_len, clock_hz) = unsafe {
+            (
+                read_volatile(dma.add(4)),
+                read_volatile(dma.add(5)),
+                read_volatile(dma.add(8)),
+                read_volatile(dma.add(10)),
+            )
+        };
+        let answered = enable_len & TAG_RESPONSE != 0 && enable_len & !TAG_RESPONSE >= 4;
+        if !answered || enable_status != 0 {
+            return None;
+        }
+        let mhz = if clock_len & TAG_RESPONSE != 0 {
+            clock_hz / 1_000_000
+        } else {
+            0
+        };
+        Some(mhz)
+    }
+
     fn present_shm(&mut self, shm_id: u64, brightness: u8, dirty: [u16; 4]) -> i32 {
         if self.cached_shm_id != shm_id {
             if self.cached_shm_id != 0 {
@@ -414,6 +465,13 @@ fn delta_main() -> usize {
                 pkt.shm_bytes = fb.width * fb.height * 4;
                 pkt.hw_active = u8::from(fb.hw_active);
             }
+            MSG_FB_V3D_POWER => match fb.power_on_v3d() {
+                Some(mhz) => {
+                    pkt.width = mhz;
+                    pkt.status = 0;
+                }
+                None => pkt.status = errno::ENODEV as i32,
+            },
             _ => pkt.status = errno::ENOSYS as i32,
         }
 

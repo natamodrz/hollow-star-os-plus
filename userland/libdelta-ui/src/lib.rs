@@ -5,6 +5,7 @@
 pub extern crate libdelta;
 pub use libdelta::delta_abi;
 
+pub mod anim;
 pub mod client;
 pub mod cursor;
 pub mod fx;

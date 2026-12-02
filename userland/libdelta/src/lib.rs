@@ -298,6 +298,31 @@ pub fn audio_mmio_info() -> Result<AudioMmioInfo, isize> {
     Ok(info)
 }
 
+/// Retrieves the VideoCore IV V3D register mapping (`drv-v3d` capability).
+pub fn v3d_mmio_info() -> Result<delta_abi::V3dMmioInfo, isize> {
+    let mut info = delta_abi::V3dMmioInfo { virt_base: 0 };
+    to_result(syscall4(
+        SyscallId::GetV3dMmioInfo,
+        core::ptr::from_mut(&mut info) as usize,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+/// Asks `svc.gpu` (`drv-v3d`) for the GPU identification and active renderer.
+pub fn gpu_info(gpu_cap: usize) -> Result<delta_abi::gpu::GpuInfoPacket, isize> {
+    use delta_abi::gpu::{GpuInfoPacket, MSG_GPU_ACK, MSG_GPU_INFO};
+    let req = pack_msg(MSG_GPU_INFO, &GpuInfoPacket::default());
+    let mut reply = IpcMessage::new(0);
+    port_call(gpu_cap, &req, &mut reply)?;
+    if reply.tag != MSG_GPU_ACK {
+        return Err(delta_abi::errno::EIO);
+    }
+    unpack_msg::<GpuInfoPacket>(&reply).ok_or(delta_abi::errno::EIO)
+}
+
 /// Retrieves the HAT I2C controller + GPIO MMIO mapping (`drv-power` capability).
 pub fn i2c_mmio_info() -> Result<delta_abi::I2cMmioInfo, isize> {
     let mut info = delta_abi::I2cMmioInfo {

@@ -7,6 +7,7 @@
 //!   partition with its size (`MSG_VFS_SD_LAYOUT`).
 //! - **Kernel**: `/proc/version`, `/proc/mounts`, `/proc/partitions`, Mach `.dkex` / `.dylib`.
 
+use libdelta_ui::delta_abi::gpu::{GpuInfoPacket, renderer_name};
 use libdelta_ui::delta_abi::power::{POWER_FLAG_CHARGING, PowerStatusPacket, gauge_name};
 use libdelta_ui::delta_abi::sd::{
     SD_INFO_CSD_OK, SD_INFO_CSD_VERSION_SHIFT, SD_INFO_HIGH_CAPACITY,
@@ -82,6 +83,8 @@ pub struct Diagnostics {
     grow_to_mib: u32,
     /// `svc.power` state (`None` = no `drv-power` or no fuel gauge).
     power: Option<PowerStatusPacket>,
+    /// `svc.gpu` state (`None` = `drv-v3d` not running).
+    gpu: Option<GpuInfoPacket>,
 }
 
 impl Diagnostics {
@@ -105,6 +108,7 @@ impl Diagnostics {
             grow_from_mib: 0,
             grow_to_mib: 0,
             power: None,
+            gpu: None,
         }
     }
 
@@ -120,6 +124,9 @@ impl Diagnostics {
             .ok()
             .and_then(|cap| libdelta::power_status(cap).ok())
             .filter(|st| st.present != 0);
+        self.gpu = libdelta::service_lookup(libdelta_ui::delta_abi::SVC_GPU)
+            .ok()
+            .and_then(|cap| libdelta::gpu_info(cap).ok());
         let mut cfg = OsConfig::defaults();
         cfg.load_from_vfs(vfs);
         self.grow_state = cfg.grow_state;
@@ -206,6 +213,7 @@ impl Diagnostics {
             0 => {
                 render_overview(c, lang, ov);
                 self.render_power(c, lang, CONTENT.y + 14 + 26 * 7);
+                self.render_gpu(c, lang, CONTENT.y + 14 + 26 * 8);
             }
             1 => self.render_usb(c, lang),
             2 => self.render_storage(c, lang),
@@ -307,6 +315,40 @@ impl Diagnostics {
                 "Uklad karty SD i rozszerzanie /user: zakladka \"Karta SD\" [4].",
             ),
             MUTED,
+        );
+    }
+
+    /// Overview line: GPU (VideoCore IV V3D) and the renderer composing frames.
+    fn render_gpu(&self, c: &mut Canvas, lang: Lang, y: i32) {
+        let x = CONTENT.x + 18;
+        let info = self.gpu.unwrap_or_default();
+        let mut s = [0u8; 112];
+        let mut w = BufWriter::new(&mut s);
+        if info.present != 0 {
+            w.str("GPU: VideoCore IV V3D ");
+            w.u32(u32::from(info.slices));
+            w.str("x");
+            w.u32(u32::from(info.qpus_per_slice));
+            w.str(" QPU");
+            if info.clock_mhz > 0 {
+                w.str(" @ ");
+                w.u32(u32::from(info.clock_mhz));
+                w.str(" MHz");
+            }
+            w.str(tr(lang, " | Renderer: ", " | Renderer: "));
+        } else {
+            w.str(tr(
+                lang,
+                "GPU: V3D not available | Renderer: ",
+                "GPU: V3D niedostepny | Renderer: ",
+            ));
+        }
+        w.str(renderer_name(info.renderer));
+        c.draw_text(
+            x,
+            y,
+            w.as_str(),
+            if info.present != 0 { CYAN } else { MUTED },
         );
     }
 

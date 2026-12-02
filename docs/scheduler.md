@@ -15,9 +15,9 @@ Planista wykorzystuje dyskretną skalę priorytetów od `1` (najniższy) do `120
 | Zakres / Wartość | Nazwa warstwy | Przeznaczenie |
 |---|---|---|
 | `1` | **Idle** | Wątki bezczynności przypięte per-CPU (`wfi` / `wfe`) |
-| `2..=9` | **Low / Background** | Indeksowanie, zadania w tle, kompresja, logowanie |
+| `2..=9` | **Low / Background** | Indeksowanie, zadania w tle, kompresja, logowanie; `drv-power` (odczyt UPS / baterii co 5 s) |
 | `10` | **Normal / Interactive** | Domyślny priorytet aplikacji powłoki i procesów CLI |
-| `15` | **Display / UI** | Kompozytor okien, obsługa zdarzeń wejścia (klawiatura, mysz) |
+| `15` | **Display / UI** | Kompozytor okien (DWM), `drv-fb`, `drv-v3d` (GPU VideoCore IV, TBA-2), obsługa zdarzeń wejścia (klawiatura, mysz). Animacje DWM są taktowane czasem (`libdelta_ui::anim::FrameClock`, siatka 16 ms ≈ 60 FPS, spóźnione klatki są pomijane, nie nadrabiane) |
 | `20` | **Urgent** | Krytyczne usługi systemowe (np. serwery VFS/IPC wymagające krótkiego czasu reakcji) |
 | `21..=99` | **Elevated Time-Sharing** | Zarezerwowane dla dynamicznych podbić priorytetu lub zadań o podwyższonej ważności |
 | `100..=120` | **Real-Time (RT)** | Strumienie audio, dekodowanie wideo, serwery sterowników o twardych wymaganiach czasowych |
