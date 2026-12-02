@@ -156,14 +156,6 @@ fn delta_main() -> usize {
                         return 0;
                     }
                 }
-                10 => {
-                    desktop.request_reboot();
-                    return 0;
-                }
-                11 => {
-                    desktop.request_shutdown();
-                    return 0;
-                }
                 _ => {}
             }
             continue;
@@ -610,12 +602,6 @@ fn register_setup_menus(desktop: &DesktopClient, lang: Lang) {
         (1, tr(lang, "Switch EN / PL", "Zmien EN / PL")),
         (2, tr(lang, "Next Step / Finish", "Nastepny krok")),
     ];
-    let power_items = [
-        (10, tr(lang, "Reboot / Reset", "Uruchom ponownie")),
-        (11, tr(lang, "Shut Down", "Wylacz")),
-    ];
-    desktop.set_contextual_menus(&[
-        (tr(lang, "Setup", "Konfiguracja"), &setup_items),
-        (tr(lang, "Power", "Zasilanie"), &power_items),
-    ]);
+    // Reboot / Shut Down live in the Topbar ★ menu only.
+    desktop.set_contextual_menus(&[(tr(lang, "Setup", "Konfiguracja"), &setup_items)]);
 }

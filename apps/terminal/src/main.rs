@@ -233,14 +233,6 @@ fn delta_main() -> usize {
                     desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
                     return 0;
                 }
-                10 => {
-                    desktop.request_reboot();
-                    return 0;
-                }
-                11 => {
-                    desktop.request_shutdown();
-                    return 0;
-                }
                 _ => {}
             },
             KeyCode::Esc => {
@@ -737,13 +729,8 @@ fn register_term_menus(desktop: &DesktopClient, lang: Lang) {
         (7, tr(lang, "Copy Last Output", "Kopiuj ostatni wynik")),
         (8, tr(lang, "Paste (Ctrl+V)", "Wklej (Ctrl+V)")),
     ];
-    let power_items = [
-        (10, tr(lang, "Reboot / Reset", "Uruchom ponownie")),
-        (11, tr(lang, "Shut Down", "Wylacz")),
-    ];
     desktop.set_contextual_menus(&[
         (tr(lang, "Shell", "Powłoka"), &shell_items),
         (tr(lang, "Edit", "Edycja"), &edit_items),
-        (tr(lang, "Power", "Zasilanie"), &power_items),
     ]);
 }

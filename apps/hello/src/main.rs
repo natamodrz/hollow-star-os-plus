@@ -57,10 +57,7 @@ fn delta_main() -> usize {
             dw.str("static fallback");
         }
 
-        desktop.set_contextual_menus(&[
-            ("Bundle", &[(1, "Return to Desktop")]),
-            ("Power", &[(10, "Reboot / Reset"), (11, "Shut Down")]),
-        ]);
+        desktop.set_contextual_menus(&[("Bundle", &[(1, "Return to Desktop")])]);
 
         let c = &mut desktop.canvas;
         c.set_origin(0, 0);
@@ -121,24 +118,9 @@ fn delta_main() -> usize {
                 Some(libdelta_ui::InputEvent::Key(k, c)) => Some((k, c)),
                 _ => None,
             };
-            if let Some((key, ch)) = event {
-                if key == KeyCode::MenuAction {
-                    match ch {
-                        10 => {
-                            desktop.request_reboot();
-                            return 0;
-                        }
-                        11 => {
-                            desktop.request_shutdown();
-                            return 0;
-                        }
-                        _ => {
-                            desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
-                            return 0;
-                        }
-                    }
-                }
-                if matches!(key, KeyCode::Enter | KeyCode::Esc) {
+            if let Some((key, _)) = event {
+                // `MenuAction` is only "Bundle > Return to Desktop"; power lives in the ★ menu.
+                if matches!(key, KeyCode::MenuAction | KeyCode::Enter | KeyCode::Esc) {
                     desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
                     return 0;
                 }

@@ -387,14 +387,6 @@ fn delta_main() -> usize {
                     desktop.request_launch("/system/apps/Launcher.hsapp/exec", 0);
                     return 0;
                 }
-                91 => {
-                    desktop.request_reboot();
-                    return 0;
-                }
-                92 => {
-                    desktop.request_shutdown();
-                    return 0;
-                }
                 1 => match app.mode {
                     AppMode::SysInfo => {
                         refresh_diagnostics(&mut app);
@@ -1875,20 +1867,11 @@ fn count_entries(vfs: usize, dir: &str, suffix: &str) -> u32 {
 }
 
 fn register_mode_menus(desktop: &DesktopClient, mode: AppMode, lang: Lang) {
-    let power_lbl = tr(lang, "Power", "Zasilanie");
-    let power_items = [
-        (90, tr(lang, "Return to Desktop", "Wroc na Pulpit")),
-        (91, tr(lang, "Reboot / Reset", "Uruchom ponownie")),
-        (92, tr(lang, "Shut Down", "Wylacz")),
-    ];
-
+    // Return to Desktop / Reboot / Shut Down live in the Topbar ★ menu, not per-app menus.
     match mode {
         AppMode::SysInfo => {
             let sys_items = [(1, tr(lang, "Refresh (R)", "Odswiez (R)"))];
-            desktop.set_contextual_menus(&[
-                (tr(lang, "Diagnostics", "Diagnostyka"), &sys_items),
-                (power_lbl, &power_items),
-            ]);
+            desktop.set_contextual_menus(&[(tr(lang, "Diagnostics", "Diagnostyka"), &sys_items)]);
         }
         AppMode::Notes => {
             let file_items = [
@@ -1906,7 +1889,6 @@ fn register_mode_menus(desktop: &DesktopClient, mode: AppMode, lang: Lang) {
             desktop.set_contextual_menus(&[
                 (tr(lang, "File", "Plik"), &file_items),
                 (tr(lang, "Edit", "Edycja"), &edit_items),
-                (power_lbl, &power_items),
             ]);
         }
         AppMode::Files => {
@@ -1916,20 +1898,14 @@ fn register_mode_menus(desktop: &DesktopClient, mode: AppMode, lang: Lang) {
                 (4, tr(lang, "Copy Path (Ctrl+C)", "Kopiuj sciezke")),
                 (3, tr(lang, "Refresh (R)", "Odswiez (R)")),
             ];
-            desktop.set_contextual_menus(&[
-                (tr(lang, "File", "Plik"), &file_items),
-                (power_lbl, &power_items),
-            ]);
+            desktop.set_contextual_menus(&[(tr(lang, "File", "Plik"), &file_items)]);
         }
         AppMode::Media => {
             let media_items = [
                 (1, tr(lang, "Play Selected Track", "Odtworz utwor")),
                 (2, tr(lang, "Next Track", "Nastepny utwor")),
             ];
-            desktop.set_contextual_menus(&[
-                (tr(lang, "Playback", "Odtwarzanie"), &media_items),
-                (power_lbl, &power_items),
-            ]);
+            desktop.set_contextual_menus(&[(tr(lang, "Playback", "Odtwarzanie"), &media_items)]);
         }
         AppMode::Calc => {
             let mode_items = [
@@ -1939,20 +1915,14 @@ fn register_mode_menus(desktop: &DesktopClient, mode: AppMode, lang: Lang) {
                 (4, tr(lang, "Copy Result (Ctrl+C)", "Kopiuj wynik")),
                 (5, tr(lang, "Paste (Ctrl+V)", "Wklej (Ctrl+V)")),
             ];
-            desktop.set_contextual_menus(&[
-                (tr(lang, "Mode", "Tryb"), &mode_items),
-                (power_lbl, &power_items),
-            ]);
+            desktop.set_contextual_menus(&[(tr(lang, "Mode", "Tryb"), &mode_items)]);
         }
         AppMode::GamesMenu => {
             let game_items = [
                 (1, tr(lang, "Play Selected Game", "Uruchom gre")),
                 (2, tr(lang, "Next Game", "Nastepna gra")),
             ];
-            desktop.set_contextual_menus(&[
-                (tr(lang, "Arcade", "Gry"), &game_items),
-                (power_lbl, &power_items),
-            ]);
+            desktop.set_contextual_menus(&[(tr(lang, "Arcade", "Gry"), &game_items)]);
         }
         AppMode::Settings => {
             let set_items = [
@@ -1960,10 +1930,7 @@ fn register_mode_menus(desktop: &DesktopClient, mode: AppMode, lang: Lang) {
                 (2, tr(lang, "Cycle Resolution", "Zmien rozdzielczosc")),
                 (3, tr(lang, "Re-run 1st Setup", "Przywroc 1st Setup")),
             ];
-            desktop.set_contextual_menus(&[
-                (tr(lang, "Settings", "Ustawienia"), &set_items),
-                (power_lbl, &power_items),
-            ]);
+            desktop.set_contextual_menus(&[(tr(lang, "Settings", "Ustawienia"), &set_items)]);
         }
     }
 }
