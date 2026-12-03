@@ -275,6 +275,58 @@ pub fn map_gpu_mem(phys_addr: usize, size_bytes: usize) -> Result<usize, isize> 
     to_result(syscall4(SyscallId::MapGpuMem, phys_addr, size_bytes, 0, 0))
 }
 
+/// Physical base of shared surface `shm_id` (at least `bytes` long) for the GPU (`drv-v3d`).
+pub fn gpu_shm_phys(shm_id: u64, bytes: usize) -> Result<usize, isize> {
+    to_result(syscall4(
+        SyscallId::GpuShmPhys,
+        shm_id as usize,
+        bytes,
+        0,
+        0,
+    ))
+}
+
+/// Writes CPU-cached pixels back to RAM so the GPU sees them: `rows` rows of `row_bytes` bytes,
+/// `stride` bytes apart, starting at `base`.
+///
+/// # Safety
+/// Every row must lie in memory mapped in this process.
+pub unsafe fn cache_clean_rect(base: usize, stride: usize, row_bytes: usize, rows: usize) {
+    /// Smallest data cache line of the supported ARMv8-A cores.
+    const LINE: usize = 64;
+    for row in 0..rows {
+        let start = base + row * stride;
+        let mut line = start & !(LINE - 1);
+        while line < start + row_bytes {
+            #[cfg(target_arch = "aarch64")]
+            // SAFETY: the caller guarantees the row is mapped; cleaning a line changes no data
+            // (the kernel enables EL0 cache maintenance with `SCTLR_EL1.UCI`).
+            unsafe {
+                core::arch::asm!("dc cvac, {}", in(reg) line, options(nostack, preserves_flags));
+            }
+            line += LINE;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: barrier only; completes the cleans before the GPU is started.
+    unsafe {
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+    }
+}
+
+/// Asks `svc.gpu` to draw a frame (`MSG_GPU_COMPOSE`).
+pub fn gpu_compose(gpu_cap: usize, pkt: &delta_abi::gpu::GpuComposePacket) -> Result<(), isize> {
+    use delta_abi::gpu::{GpuComposePacket, MSG_GPU_ACK, MSG_GPU_COMPOSE};
+    let req = pack_msg(MSG_GPU_COMPOSE, pkt);
+    let mut reply = IpcMessage::new(0);
+    port_call(gpu_cap, &req, &mut reply)?;
+    match unpack_msg::<GpuComposePacket>(&reply) {
+        Some(r) if reply.tag == MSG_GPU_ACK && r.status == 0 => Ok(()),
+        Some(r) if r.status < 0 => Err(isize::from(r.status)),
+        _ => Err(delta_abi::errno::EIO),
+    }
+}
+
 /// Allocates a 4 KiB Non-Cacheable DMA page for EL0 hardware drivers.
 pub fn alloc_dma_page() -> Result<DmaPageInfo, isize> {
     let mut info = DmaPageInfo {

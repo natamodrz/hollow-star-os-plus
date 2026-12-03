@@ -11,6 +11,9 @@ use crate::sync::IrqSpinLock;
 const MAX_SHM_REGIONS: usize = 24;
 const MAX_SHM_PAGES: usize = 2048; // up to 8 MiB per shared buffer (covers up to 1920x1080x4 FB)
 const MAX_SHM_PEERS: usize = 8;
+/// Regions at least this big (256 KiB: frame buffers, app surfaces) are placed in physically
+/// contiguous RAM when possible, so the GPU can sample them.
+const CONTIGUOUS_MIN_PAGES: usize = 64;
 
 #[derive(Clone, Copy)]
 struct ShmMapping {
@@ -81,6 +84,52 @@ impl ShmTable {
 
 static SHM: IrqSpinLock<ShmTable> = IrqSpinLock::new(ShmTable::new());
 
+/// Fills `frames` with zeroed frames: one contiguous run for large regions if RAM allows,
+/// single frames otherwise. Nothing stays allocated when it returns `false`.
+fn alloc_frames(frames: &mut [PhysAddr]) -> bool {
+    if frames.len() >= CONTIGUOUS_MIN_PAGES
+        && let Some(base) = pmm::alloc_zeroed_contiguous(frames.len())
+    {
+        for (i, frame) in frames.iter_mut().enumerate() {
+            *frame = PhysAddr(base.0 + i * PAGE_SIZE);
+        }
+        return true;
+    }
+    for i in 0..frames.len() {
+        let Some(frame) = pmm::alloc_zeroed_frame() else {
+            for old in &frames[..i] {
+                let _ = pmm::free_frame(*old);
+            }
+            return false;
+        };
+        frames[i] = frame;
+    }
+    true
+}
+
+/// Physical base of `shm_id` for the GPU driver: the caller must be authorised on the region,
+/// which must hold `bytes` bytes of physically contiguous RAM.
+pub fn gpu_phys(caller_pid: u64, shm_id: u64, bytes: usize) -> Result<usize, isize> {
+    if proc::v3d_mmio_info(caller_pid).is_none() {
+        return Err(errno::EPERM);
+    }
+    let table = SHM.lock();
+    let region = table
+        .regions
+        .iter()
+        .find(|r| r.in_use && r.id == shm_id)
+        .ok_or(errno::ENOENT)?;
+    if !region.is_authorized(caller_pid) {
+        return Err(errno::EPERM);
+    }
+    let frames = &region.frames[..region.num_pages];
+    let contiguous = frames.windows(2).all(|w| w[1].0 == w[0].0 + PAGE_SIZE);
+    if bytes == 0 || bytes > region.size_bytes || !contiguous {
+        return Err(errno::EINVAL);
+    }
+    Ok(frames[0].0)
+}
+
 /// Allocates a shared memory region of `size_bytes` and maps it into `owner_pid`'s `TTBR0`.
 pub fn create(owner_pid: u64, ttbr0: PhysAddr, size_bytes: usize) -> Result<(u64, usize), isize> {
     if size_bytes == 0 || size_bytes > MAX_SHM_PAGES * PAGE_SIZE {
@@ -105,16 +154,12 @@ pub fn create(owner_pid: u64, ttbr0: PhysAddr, size_bytes: usize) -> Result<(u64
     region.size_bytes = size_bytes;
     region.num_pages = num_pages;
 
+    if !alloc_frames(&mut region.frames[..num_pages]) {
+        region.in_use = false;
+        return Err(errno::ENOMEM);
+    }
     for i in 0..num_pages {
-        let Some(frame) = pmm::alloc_zeroed_frame() else {
-            for (j, old_frame) in region.frames.iter().enumerate().take(i) {
-                let _ = mmu::unmap_user_page(ttbr0, VirtAddr(base_va + j * PAGE_SIZE));
-                let _ = pmm::free_frame(*old_frame);
-            }
-            region.in_use = false;
-            return Err(errno::ENOMEM);
-        };
-        region.frames[i] = frame;
+        let frame = region.frames[i];
         if mmu::map_user_page(
             ttbr0,
             VirtAddr(base_va + i * PAGE_SIZE),
@@ -126,7 +171,7 @@ pub fn create(owner_pid: u64, ttbr0: PhysAddr, size_bytes: usize) -> Result<(u64
             for j in 0..i {
                 let _ = mmu::unmap_user_page(ttbr0, VirtAddr(base_va + j * PAGE_SIZE));
             }
-            for old_frame in region.frames.iter().take(i + 1) {
+            for old_frame in region.frames.iter().take(num_pages) {
                 let _ = pmm::free_frame(*old_frame);
             }
             region.in_use = false;

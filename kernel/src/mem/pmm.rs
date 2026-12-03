@@ -239,6 +239,17 @@ pub fn alloc_contiguous_frames(count: usize) -> Option<PhysAddr> {
     PMM.lock().alloc_contiguous(count)
 }
 
+/// Like [`alloc_contiguous_frames`], with every byte zeroed.
+pub fn alloc_zeroed_contiguous(count: usize) -> Option<PhysAddr> {
+    let base = alloc_contiguous_frames(count)?;
+    // SAFETY: the `count` frames from `base` were just allocated, are exclusive and contiguous
+    // in the kernel physmap `phys_to_mut_ptr` points into.
+    unsafe {
+        write_bytes(phys_to_mut_ptr::<u8>(base), 0, count * PAGE_SIZE);
+    }
+    Some(base)
+}
+
 /// Frees a previously allocated 4 KiB physical frame.
 pub fn free_frame(addr: PhysAddr) -> Result<(), PmmError> {
     PMM.lock().free_frame(addr)

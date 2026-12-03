@@ -9,12 +9,18 @@
 //! CPU.
 //!
 //! TBA-2.3: QPU fragment shaders ([`qpu::BLIT`], [`qpu::BLEND`]) run through an NV shader
-//! state ([`nv`]) and sample the source with TMU0; `drv-v3d` self-tests an opaque and an
-//! alpha-blended textured quad against the CPU. Frames are still composed on the CPU
-//! ([`RENDERER_CPU`]) until surfaces live in GPU memory (TBA-2.3b); QEMU `raspi3b` does not emulate V3D, so it always reports `present = 0`.
+//! state ([`nv`]) and sample the source with TMU0.
+//!
+//! TBA-2.3b: [`MSG_GPU_COMPOSE`] draws a list of shared-memory surfaces ([`GpuLayer`]) into the
+//! display framebuffer. `drv-v3d` only offers it ([`RENDERER_V3D`]) after every self-test
+//! matched the CPU; QEMU `raspi3b` does not emulate V3D, so it always reports `present = 0`.
 
 /// Request / reply: GPU identification and active renderer ([`GpuInfoPacket`]).
 pub const MSG_GPU_INFO: u64 = 0x901;
+/// Draws surfaces into the display framebuffer ([`GpuComposePacket`], reply: same packet with
+/// `status`). The caller must have authorised `svc.gpu` on every surface (`ShmAllowPort`) and
+/// cleaned the CPU cache over the pixels it changed (`libdelta::cache_clean_rect`).
+pub const MSG_GPU_COMPOSE: u64 = 0x902;
 /// Reply tag from `drv-v3d`.
 pub const MSG_GPU_ACK: u64 = 0x9FF;
 
@@ -58,6 +64,10 @@ pub mod reg {
     /// Binner overflow memory address / size.
     pub const BPOA: usize = 0x308;
     pub const BPOS: usize = 0x30C;
+    /// Pipeline control & status (bit 8: binner out of memory).
+    pub const PCS: usize = 0x130;
+    /// PSE error flags.
+    pub const DBGE: usize = 0xF00;
     /// Error status.
     pub const ERRSTAT: usize = 0xF20;
 
@@ -131,7 +141,95 @@ pub struct GpuInfoPacket {
     pub gpu_mem_kib: u32,
     /// TBA-2.3 premultiplied-alpha blend of a textured quad over the frame (`GPU_TEST_*`).
     pub blend_status: u8,
-    pub _pad: [u8; 3],
+    /// Which shader test failed first (`FAULT_TEST_*`, `0` = none).
+    pub fault_test: u8,
+    /// Where it failed (`FAULT_STAGE_*`).
+    pub fault_stage: u8,
+    pub _pad: u8,
+    /// Bin / render faults: `CTnCS`, control-list offset reached, `PCS`, `ERRSTAT`, `DBGE`.
+    /// Pixel faults: `x | y << 16`, value read, value expected.
+    pub fault: [u32; 5],
+}
+
+pub const FAULT_TEST_FLAT: u8 = 1;
+pub const FAULT_TEST_BLIT: u8 = 2;
+pub const FAULT_TEST_BLEND: u8 = 3;
+/// A frame composed for the desktop failed after the self-tests had passed.
+pub const FAULT_TEST_COMPOSE: u8 = 4;
+pub const FAULT_STAGE_BIN: u8 = 1;
+pub const FAULT_STAGE_RENDER: u8 = 2;
+pub const FAULT_STAGE_PIXELS: u8 = 3;
+
+/// Short name of a `FAULT_TEST_*` value.
+pub fn fault_test_name(test: u8) -> &'static str {
+    match test {
+        FAULT_TEST_FLAT => "flat",
+        FAULT_TEST_BLIT => "blit",
+        FAULT_TEST_BLEND => "blend",
+        FAULT_TEST_COMPOSE => "compose",
+        _ => "none",
+    }
+}
+
+/// Short name of a `FAULT_STAGE_*` value.
+pub fn fault_stage_name(stage: u8) -> &'static str {
+    match stage {
+        FAULT_STAGE_BIN => "bin",
+        FAULT_STAGE_RENDER => "render",
+        FAULT_STAGE_PIXELS => "pixels",
+        _ => "-",
+    }
+}
+
+/// Most surfaces one [`MSG_GPU_COMPOSE`] request draws.
+pub const GPU_MAX_LAYERS: usize = 4;
+/// [`GpuLayer::flags`]: premultiplied-alpha blending (otherwise the layer is opaque).
+pub const GPU_LAYER_BLEND: u8 = 1;
+
+/// One surface (tightly packed 32-bit pixels, `w` × `h`) drawn 1:1 at `(x, y)`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuLayer {
+    pub shm_id: u32,
+    pub x: i16,
+    pub y: i16,
+    pub w: u16,
+    pub h: u16,
+    /// `255` = fully visible (only used with [`GPU_LAYER_BLEND`]).
+    pub opacity: u8,
+    pub flags: u8,
+    pub _pad: u16,
+}
+
+/// [`MSG_GPU_COMPOSE`] request: layers are drawn bottom to top over black.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuComposePacket {
+    /// Frame size the caller expects (must match the display mode).
+    pub width: u16,
+    pub height: u16,
+    /// Damage `[x, y, w, h]`, grown to whole tiles ([`cl::TileRect::covering`]); empty = all.
+    pub dirty: [u16; 4],
+    /// Percent, as `FbPacket::brightness`.
+    pub brightness: u8,
+    pub count: u8,
+    /// Reply: `0` or a negative errno.
+    pub status: i16,
+    pub layers: [GpuLayer; GPU_MAX_LAYERS],
+}
+
+/// Colour multiplier of a layer ([`qpu`] uniform): brightness on R/G/B, opacity on all.
+pub const fn modulate(brightness: u8, opacity: u8) -> u32 {
+    let pct = if brightness < 20 {
+        20
+    } else if brightness > 100 {
+        100
+    } else {
+        brightness as u32
+    };
+    let a = opacity as u32;
+    let c = (pct * a + 50) / 100;
+    (a << 24) | (c << 16) | (c << 8) | c
 }
 
 impl GpuInfoPacket {
@@ -187,9 +285,7 @@ pub mod cl {
     pub const STORE_MS_TILE_BUFFER: u8 = 24;
     pub const STORE_MS_TILE_BUFFER_AND_EOF: u8 = 25;
     pub const STORE_TILE_BUFFER_GENERAL: u8 = 28;
-    pub const LOAD_TILE_BUFFER_GENERAL: u8 = 29;
     pub const GL_ARRAY_PRIMITIVE: u8 = 33;
-    pub const PRIMITIVE_LIST_FORMAT: u8 = 56;
     pub const NV_SHADER_STATE: u8 = 65;
     pub const CONFIGURATION_BITS: u8 = 96;
     pub const CLIP_WINDOW: u8 = 102;
@@ -215,10 +311,6 @@ pub mod cl {
     pub const RENDER_FORMAT_RGBA8888: u16 = 1 << 2;
     /// `TILE_BINNING_MODE_CONFIG` flags: auto-initialise the tile state data array.
     pub const BIN_AUTO_INIT_TSDA: u8 = 1 << 2;
-    /// `LOAD_TILE_BUFFER_GENERAL`: colour buffer, raster memory, RGBA8888.
-    pub const LOAD_COLOR_RASTER_RGBA8888: u16 = 1;
-    /// `PRIMITIVE_LIST_FORMAT`: 16-bit indices, triangles (as Mesa `vc4`).
-    pub const PRIM_LIST_TRIANGLES_16: u8 = 0x32;
     /// `GL_ARRAY_PRIMITIVE` mode: independent triangles.
     pub const PRIM_TRIANGLES: u8 = 4;
     /// `CONFIGURATION_BITS` byte 0: draw forward- and reverse-facing primitives.
@@ -300,13 +392,47 @@ pub mod cl {
         (tx * ty * TILE_STATE_BYTES, tx * ty * TILE_ALLOC_BLOCK)
     }
 
-    /// Rendering control list filling a linear RGBA8888 `width` × `height` frame at bus
-    /// address `frame_bus` with `color`.
-    ///
-    /// With `tile_lists = Some(bus)` every tile first branches into the per-tile list a binning
-    /// pass left at `bus + tile_index * 32` (the full bin → render pipeline); with `None` it is
-    /// a render-only clear. Returns the list length, or `None` if `buf` is too small or the
-    /// frame is not [`frame_ok`].
+    /// Half-open range of tiles.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct TileRect {
+        pub x0: u32,
+        pub y0: u32,
+        pub x1: u32,
+        pub y1: u32,
+    }
+
+    impl TileRect {
+        /// Every tile of a `width` × `height` frame.
+        pub const fn full(width: u32, height: u32) -> Self {
+            let (x1, y1) = tiles(width, height);
+            Self {
+                x0: 0,
+                y0: 0,
+                x1,
+                y1,
+            }
+        }
+
+        /// Tiles touched by the pixel rectangle `[x, y, w, h]`; the whole frame when it is
+        /// empty, `None` when it lies outside the frame.
+        pub fn covering(dirty: [u16; 4], width: u32, height: u32) -> Option<Self> {
+            let [x, y, w, h] = dirty.map(u32::from);
+            if w == 0 || h == 0 {
+                return Some(Self::full(width, height));
+            }
+            if x >= width || y >= height {
+                return None;
+            }
+            Some(Self {
+                x0: x / TILE_SIZE,
+                y0: y / TILE_SIZE,
+                x1: (x + w).min(width).div_ceil(TILE_SIZE),
+                y1: (y + h).min(height).div_ceil(TILE_SIZE),
+            })
+        }
+    }
+
+    /// [`render_tiles`] over the whole frame.
     pub fn render_fill(
         buf: &mut [u8],
         frame_bus: u32,
@@ -315,10 +441,35 @@ pub mod cl {
         color: u32,
         tile_lists: Option<u32>,
     ) -> Option<usize> {
-        if !frame_ok(width, height) {
+        let all = TileRect::full(width, height);
+        render_tiles(buf, frame_bus, width, height, color, tile_lists, all)
+    }
+
+    /// Rendering control list filling a linear RGBA8888 `width` × `height` frame at bus
+    /// address `frame_bus` with `color`.
+    ///
+    /// With `tile_lists = Some(bus)` every tile first branches into the per-tile list a binning
+    /// pass left at `bus + tile_index * 32` (the full bin → render pipeline); with `None` it is
+    /// a render-only clear. Only tiles in `area` are written. Returns the list length, or `None` if `buf` is too small or the
+    /// frame is not [`frame_ok`].
+    pub fn render_tiles(
+        buf: &mut [u8],
+        frame_bus: u32,
+        width: u32,
+        height: u32,
+        color: u32,
+        tile_lists: Option<u32>,
+        area: TileRect,
+    ) -> Option<usize> {
+        let (tx, ty) = tiles(width, height);
+        if !frame_ok(width, height)
+            || area.x0 >= area.x1
+            || area.y0 >= area.y1
+            || area.x1 > tx
+            || area.y1 > ty
+        {
             return None;
         }
-        let (tx, ty) = tiles(width, height);
         let mut w = Writer::new(buf);
         w.u8(CLEAR_COLORS);
         w.u32(color);
@@ -338,8 +489,8 @@ pub mod cl {
         w.u8(STORE_TILE_BUFFER_GENERAL);
         w.u16(0);
         w.u32(0);
-        for y in 0..ty {
-            for x in 0..tx {
+        for y in area.y0..area.y1 {
+            for x in area.x0..area.x1 {
                 w.u8(TILE_COORDINATES);
                 w.u8(x as u8);
                 w.u8(y as u8);
@@ -347,7 +498,7 @@ pub mod cl {
                     w.u8(BRANCH_TO_SUB_LIST);
                     w.u32(lists + (y * tx + x) * TILE_ALLOC_BLOCK);
                 }
-                let last = x + 1 == tx && y + 1 == ty;
+                let last = x + 1 == area.x1 && y + 1 == area.y1;
                 w.u8(if last {
                     STORE_MS_TILE_BUFFER_AND_EOF
                 } else {
@@ -382,24 +533,22 @@ pub mod cl {
         w.u8(START_TILE_BINNING);
     }
 
-    /// Binning control list drawing `vertex_count` NV-shaded vertices (independent
-    /// triangles) with the shader state record at `nv_record_bus` (16-byte aligned).
+    /// Binning control list drawing `quads` textured quads ([`super::nv::quad`], 6 vertices
+    /// each) in order, with consecutive 16-byte shader state records from `records_bus`.
     /// Clip window = whole frame, both faces, depth test `ALWAYS`, no viewport offset.
-    pub fn bin_draw(
+    pub fn bin_quads(
         buf: &mut [u8],
         width: u32,
         height: u32,
         mem: &BinMemory,
-        nv_record_bus: u32,
-        vertex_count: u32,
+        records_bus: u32,
+        quads: u32,
     ) -> Option<usize> {
-        if !frame_ok(width, height) || !nv_record_bus.is_multiple_of(16) || vertex_count == 0 {
+        if !frame_ok(width, height) || !records_bus.is_multiple_of(16) || quads == 0 {
             return None;
         }
         let mut w = Writer::new(buf);
         bin_header(&mut w, width, height, mem);
-        w.u8(PRIMITIVE_LIST_FORMAT);
-        w.u8(PRIM_LIST_TRIANGLES_16);
         w.u8(CLIP_WINDOW);
         w.u16(0);
         w.u16(0);
@@ -412,58 +561,15 @@ pub mod cl {
         w.u8(VIEWPORT_OFFSET);
         w.u16(0);
         w.u16(0);
-        w.u8(NV_SHADER_STATE);
-        w.u32(nv_record_bus);
-        w.u8(GL_ARRAY_PRIMITIVE);
-        w.u8(PRIM_TRIANGLES);
-        w.u32(vertex_count);
-        w.u32(0);
+        for i in 0..quads {
+            w.u8(NV_SHADER_STATE);
+            w.u32(records_bus + i * super::nv::RECORD_BYTES as u32);
+            w.u8(GL_ARRAY_PRIMITIVE);
+            w.u8(PRIM_TRIANGLES);
+            w.u32(6);
+            w.u32(0);
+        }
         w.u8(FLUSH);
-        w.finish()
-    }
-
-    /// Rendering control list that composes onto an existing linear RGBA8888 frame: every
-    /// tile loads the frame from memory, runs the binned tile list at `tile_lists_bus` and
-    /// stores it back (as Linux `vc4_rcl.c` with a colour read).
-    pub fn render_compose(
-        buf: &mut [u8],
-        frame_bus: u32,
-        width: u32,
-        height: u32,
-        tile_lists_bus: u32,
-    ) -> Option<usize> {
-        if !frame_ok(width, height) {
-            return None;
-        }
-        let (tx, ty) = tiles(width, height);
-        let mut w = Writer::new(buf);
-        w.u8(TILE_RENDERING_MODE_CONFIG);
-        w.u32(frame_bus);
-        w.u16(width as u16);
-        w.u16(height as u16);
-        w.u16(RENDER_FORMAT_RGBA8888);
-        for y in 0..ty {
-            for x in 0..tx {
-                w.u8(TILE_COORDINATES);
-                w.u8(x as u8);
-                w.u8(y as u8);
-                w.u8(LOAD_TILE_BUFFER_GENERAL);
-                w.u16(LOAD_COLOR_RASTER_RGBA8888);
-                w.u32(frame_bus);
-                // Clipping depends on tile coordinates, so they are emitted again after the load.
-                w.u8(TILE_COORDINATES);
-                w.u8(x as u8);
-                w.u8(y as u8);
-                w.u8(BRANCH_TO_SUB_LIST);
-                w.u32(tile_lists_bus + (y * tx + x) * TILE_ALLOC_BLOCK);
-                let last = x + 1 == tx && y + 1 == ty;
-                w.u8(if last {
-                    STORE_MS_TILE_BUFFER_AND_EOF
-                } else {
-                    STORE_MS_TILE_BUFFER
-                });
-            }
-        }
         w.finish()
     }
 }
@@ -478,13 +584,19 @@ pub mod nv {
     /// Size of a shader state record.
     pub const RECORD_BYTES: usize = 16;
 
-    /// NV shader state record (`NV_SHADER_STATE` points at it; 16-byte aligned).
-    pub fn record(shader_bus: u32, uniforms_bus: u32, vertices_bus: u32) -> [u8; RECORD_BYTES] {
+    /// NV shader state record (`NV_SHADER_STATE` points at it; 16-byte aligned). `varyings`
+    /// is how many the fragment shader reads.
+    pub fn record(
+        shader_bus: u32,
+        uniforms_bus: u32,
+        vertices_bus: u32,
+        varyings: u8,
+    ) -> [u8; RECORD_BYTES] {
         let mut r = [0u8; RECORD_BYTES];
         r[0] = FS_SINGLE_THREADED;
         r[1] = VERTEX_STRIDE as u8;
         r[2] = 0; // number of uniforms (unused by the hardware)
-        r[3] = 2; // varyings: s, t
+        r[3] = varyings;
         r[4..8].copy_from_slice(&shader_bus.to_le_bytes());
         r[8..12].copy_from_slice(&uniforms_bus.to_le_bytes());
         r[12..16].copy_from_slice(&vertices_bus.to_le_bytes());
@@ -590,6 +702,7 @@ pub mod qpu {
     pub const W_TMU0_T: u64 = 57;
 
     // Read addresses.
+    pub const RD_UNIFORM: u64 = 32;
     pub const RD_VARYING: u64 = 35;
     pub const RD_NOP: u64 = 39;
 
@@ -678,33 +791,55 @@ pub mod qpu {
     /// Thread end: `thrend`, two delay slots, scoreboard unlock on the last one.
     const EPILOGUE: [u64; 2] = [nop(SIG_NONE), nop(SIG_SCOREBOARD_UNLOCK)];
 
-    /// Opaque blit: tile colour = texel.
-    pub const BLIT: [u64; 9] = [
-        PROLOGUE[0],
-        PROLOGUE[1],
-        PROLOGUE[2],
-        PROLOGUE[3],
-        PROLOGUE[4],
-        nop(SIG_LOAD_TMU0),
-        // or tlb_color_all, r4, r4 ; thrend
-        add(SIG_THREAD_END, A_OR, W_TLB_COLOR_ALL, R4, R4, RD_NOP),
+    /// `r2` = layer colour multiplier (third uniform, after the TMU's `P0` / `P1`).
+    const LOAD_MODULATE: u64 = add(SIG_NONE, A_OR, W_R2, RA, RA, RD_UNIFORM);
+    /// `r0` = texel * multiplier.
+    const MODULATE: u64 = alu(SIG_NONE, NOP_OP, op(M_V8MULD, W_R0, R4, R2), RD_NOP);
+
+    /// Colour written by [`FLAT`].
+    pub const FLAT_COLOR: u32 = 0xFF3C_A55A;
+
+    /// Constant colour, no varyings, uniforms or TMU: tells "QPUs do not run" apart from a
+    /// texture problem.
+    pub const FLAT: [u64; 6] = [
+        nop(SIG_NONE),
+        nop(SIG_NONE),
+        ldi(W_TLB_COLOR_ALL, FLAT_COLOR),
+        nop(SIG_THREAD_END),
         EPILOGUE[0],
         EPILOGUE[1],
     ];
 
-    /// Premultiplied-alpha "over": `out = src + dst * (255 - src.a) / 255` per byte
-    /// (`v8muld`, saturating `v8adds`), `dst` read from the tile buffer (`loadc`).
-    pub const BLEND: [u64; 17] = [
+    /// Opaque blit: tile colour = texel * multiplier.
+    pub const BLIT: [u64; 11] = [
         PROLOGUE[0],
         PROLOGUE[1],
         PROLOGUE[2],
         PROLOGUE[3],
         PROLOGUE[4],
-        ldi(W_R2, 0x0001_0101),
+        LOAD_MODULATE,
+        nop(SIG_LOAD_TMU0),
+        MODULATE,
+        // or tlb_color_all, r0, r0 ; thrend
+        add(SIG_THREAD_END, A_OR, W_TLB_COLOR_ALL, R0, R0, RD_NOP),
+        EPILOGUE[0],
+        EPILOGUE[1],
+    ];
+
+    /// Premultiplied-alpha "over" of `src` = texel * multiplier:
+    /// `out = src + dst * (255 - src.a) / 255` per byte (`v8muld`, saturating `v8adds`),
+    /// `dst` read from the tile buffer (`loadc`).
+    pub const BLEND: [u64; 18] = [
+        PROLOGUE[0],
+        PROLOGUE[1],
+        PROLOGUE[2],
+        PROLOGUE[3],
+        PROLOGUE[4],
+        LOAD_MODULATE,
         ldi(W_R3, 24),
         nop(SIG_LOAD_TMU0),
-        // r0 = src
-        add(SIG_NONE, A_OR, W_R0, R4, R4, RD_NOP),
+        MODULATE,
+        ldi(W_R2, 0x0001_0101),
         // r1 = src.a
         add(SIG_NONE, A_SHR, W_R1, R0, R3, RD_NOP),
         // r3 = a << 24 ; r1 = a * 0x010101
@@ -881,7 +1016,8 @@ mod tests {
             assert_eq!(prog[n - 3] >> 60, qpu::SIG_THREAD_END);
             assert_eq!(prog[n - 2], qpu::nop(qpu::SIG_NONE));
             assert_eq!(prog[n - 1], qpu::nop(qpu::SIG_SCOREBOARD_UNLOCK));
-            // Exactly one thread end, one scoreboard wait.
+            // Exactly one thread end; the only scoreboard wait is not in the first two.
+            assert!(prog[..2].iter().all(|i| *i >> 60 != 4));
             assert_eq!(prog.iter().filter(|i| *i >> 60 == 3).count(), 1);
             assert_eq!(prog.iter().filter(|i| *i >> 60 == 4).count(), 1);
         }
@@ -900,7 +1036,7 @@ mod tests {
 
     #[test]
     fn nv_record_vertex_and_texture() {
-        let r = nv::record(0xC000_1800, 0xC000_1900, 0xC000_1A00);
+        let r = nv::record(0xC000_1800, 0xC000_1900, 0xC000_1A00, 2);
         assert_eq!(&r[..4], &[nv::FS_SINGLE_THREADED, 20, 0, 2]);
         assert_eq!(&r[4..8], &0xC000_1800u32.to_le_bytes());
         let v = nv::vertex(40, 30, 1.0, 0.5);
@@ -915,34 +1051,60 @@ mod tests {
     }
 
     #[test]
-    fn bin_draw_and_render_compose_layout() {
-        let mut buf = [0u8; 512];
-        let n = cl::bin_draw(&mut buf, 208, 150, &MEM, 0xC000_1980, 6).unwrap();
-        assert_eq!(buf[17], cl::PRIMITIVE_LIST_FORMAT);
-        assert_eq!(buf[19], cl::CLIP_WINDOW);
-        assert_eq!(&buf[24..28], &[208, 0, 150, 0]);
-        assert_eq!(&buf[28..32], &[cl::CONFIGURATION_BITS, 0x03, 0x70, 0]);
-        assert_eq!(buf[32], cl::VIEWPORT_OFFSET);
-        assert_eq!(buf[37], cl::NV_SHADER_STATE);
-        assert_eq!(&buf[38..42], &0xC000_1980u32.to_le_bytes());
-        assert_eq!(&buf[42..44], &[cl::GL_ARRAY_PRIMITIVE, cl::PRIM_TRIANGLES]);
-        assert_eq!(&buf[44..48], &6u32.to_le_bytes());
+    fn bin_quads_layout() {
+        let mut buf = [0u8; 256];
+        let n = cl::bin_quads(&mut buf, 208, 150, &MEM, 0xC000_1980, 2).unwrap();
+        assert_eq!(buf[17], cl::CLIP_WINDOW);
+        assert_eq!(&buf[22..26], &[208, 0, 150, 0]);
+        assert_eq!(&buf[26..30], &[cl::CONFIGURATION_BITS, 0x03, 0x70, 0]);
+        assert_eq!(buf[30], cl::VIEWPORT_OFFSET);
+        for (i, at) in [35usize, 50].into_iter().enumerate() {
+            assert_eq!(buf[at], cl::NV_SHADER_STATE);
+            let rec = 0xC000_1980u32 + 16 * i as u32;
+            assert_eq!(&buf[at + 1..at + 5], &rec.to_le_bytes());
+            assert_eq!(&buf[at + 5..at + 7], &[cl::GL_ARRAY_PRIMITIVE, 4]);
+            assert_eq!(&buf[at + 7..at + 11], &6u32.to_le_bytes());
+        }
         assert_eq!(buf[n - 1], cl::FLUSH);
-        assert_eq!(n, 53);
-        assert!(cl::bin_draw(&mut buf, 208, 150, &MEM, 0xC000_1988, 6).is_none());
+        assert_eq!(n, 35 + 2 * 15 + 1);
+        assert!(cl::bin_quads(&mut buf, 208, 150, &MEM, 0xC000_1988, 1).is_none());
+    }
 
-        let n = cl::render_compose(&mut buf, 0xC001_0000, 208, 150, 0xC000_4000).unwrap();
-        // Mode config (11) + 12 tiles x (3 + 7 + 3 + 5 + 1).
-        assert_eq!(n, 11 + 12 * 19);
-        assert_eq!(&buf[11..14], &[cl::TILE_COORDINATES, 0, 0]);
-        assert_eq!(buf[14], cl::LOAD_TILE_BUFFER_GENERAL);
-        assert_eq!(&buf[17..21], &0xC001_0000u32.to_le_bytes());
-        assert_eq!(buf[24], cl::BRANCH_TO_SUB_LIST);
+    #[test]
+    fn damage_renders_only_its_tiles() {
+        use cl::TileRect;
+        let rect = |x0, y0, x1, y1| TileRect { x0, y0, x1, y1 };
+        assert_eq!(TileRect::full(640, 480), rect(0, 0, 10, 8));
+        let cover = |d| TileRect::covering(d, 640, 480);
+        assert_eq!(cover([0, 0, 0, 0]), Some(rect(0, 0, 10, 8)));
+        assert_eq!(cover([63, 64, 2, 64]), Some(rect(0, 1, 2, 2)));
+        assert_eq!(cover([600, 470, 500, 500]), Some(rect(9, 7, 10, 8)));
+        assert_eq!(cover([640, 0, 8, 8]), None);
+
+        let mut buf = [0u8; 256];
+        let area = rect(1, 2, 3, 3);
+        let n = cl::render_tiles(&mut buf, 0, 640, 480, 0, Some(0x1000), area).unwrap();
+        assert_eq!(n, 35 + 2 * 9);
+        assert_eq!(&buf[35..38], &[cl::TILE_COORDINATES, 1, 2]);
+        // Tile lists are indexed by the position in the whole frame.
+        assert_eq!(&buf[39..43], &(0x1000u32 + 21 * 32).to_le_bytes());
         assert_eq!(buf[n - 1], cl::STORE_MS_TILE_BUFFER_AND_EOF);
+        let outside = rect(0, 0, 11, 1);
+        assert!(cl::render_tiles(&mut buf, 0, 640, 480, 0, None, outside).is_none());
+    }
+
+    #[test]
+    fn modulate_scales_colour_and_alpha() {
+        assert_eq!(modulate(100, 255), 0xFFFF_FFFF);
+        assert_eq!(modulate(50, 255), 0xFF80_8080);
+        assert_eq!(modulate(0, 255), modulate(20, 255));
+        assert_eq!(modulate(100, 128), 0x8080_8080);
     }
 
     #[test]
     fn packet_fits_ipc() {
         assert!(core::mem::size_of::<GpuInfoPacket>() <= crate::IPC_MAX_DATA);
+        assert!(core::mem::size_of::<GpuComposePacket>() <= crate::IPC_MAX_DATA);
+        assert_eq!(core::mem::size_of::<GpuLayer>(), 16);
     }
 }

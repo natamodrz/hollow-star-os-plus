@@ -70,6 +70,10 @@ pub const MSG_FB_V3D_POWER: u64 = 0x404;
 /// alignment. Reply: `status` `0` = ok, `shm_id` = firmware handle, `width` = bus address
 /// (`0xC000_0000` uncached alias; physical = `bus & 0x3FFF_FFFF`), `shm_bytes` = size (TBA-2.2).
 pub const MSG_FB_GPU_MEM_ALLOC: u64 = 0x405;
+/// Where the GPU must draw to be on screen (`drv-v3d` -> `drv-fb`). Reply: `status` `0` = ok,
+/// `width` / `height` / `pitch`, `shm_id` = framebuffer bus address, `shm_bytes` = offset that
+/// turns an ARM physical address into a VideoCore bus address (TBA-2.3b).
+pub const MSG_FB_GPU_TARGET: u64 = 0x406;
 /// Largest region `SyscallId::MapGpuMem` maps (4 MiB).
 pub const GPU_MEM_MAP_MAX: usize = 4 * 1024 * 1024;
 pub const MSG_FB_ACK: u64 = 0x4FF;
@@ -159,6 +163,10 @@ pub enum SyscallId {
     /// `x0 = phys_addr, x1 = size_bytes`; returns the user VA. Bounded to the VideoCore RAM
     /// window, at most `GPU_MEM_MAP_MAX` bytes, once per process (TBA-2.2).
     MapGpuMem = 45,
+    /// Physical base of a shared surface for the GPU: `x0 = shm_id, x1 = bytes needed`. Only
+    /// for `drv-v3d`, only for regions it was authorised on, only when physically contiguous
+    /// (TBA-2.3b).
+    GpuShmPhys = 46,
     /// Mach-like dynamic virtual page allocator (`mach_vm_allocate`): `x0 = num_pages`.
     VmAllocate = 50,
     /// Mach-like W^X page protection updater (`mach_vm_protect`): `x0 = va, x1 = pages, x2 = vm_prot`.
@@ -195,6 +203,7 @@ impl SyscallId {
             39 => Some(Self::GetI2cMmioInfo),
             44 => Some(Self::GetV3dMmioInfo),
             45 => Some(Self::MapGpuMem),
+            46 => Some(Self::GpuShmPhys),
             40 => Some(Self::ShmCreate),
             41 => Some(Self::ShmAllowPort),
             42 => Some(Self::ShmMap),

@@ -8,7 +8,8 @@
 //! - **Kernel**: `/proc/version`, `/proc/mounts`, `/proc/partitions`, Mach `.dkex` / `.dylib`.
 
 use libdelta_ui::delta_abi::gpu::{
-    GPU_TEST_NOT_RUN, GPU_TEST_OK, GpuInfoPacket, renderer_name, test_status_name,
+    GPU_TEST_NOT_RUN, GPU_TEST_OK, GpuInfoPacket, fault_stage_name, fault_test_name, renderer_name,
+    test_status_name,
 };
 use libdelta_ui::delta_abi::power::{POWER_FLAG_CHARGING, PowerStatusPacket, gauge_name};
 use libdelta_ui::delta_abi::sd::{
@@ -385,9 +386,25 @@ impl Diagnostics {
         let mut w = BufWriter::new(&mut s);
         w.str(tr(lang, "QPU blit: ", "QPU blit: "));
         w.str(test_status_name(info.blit_status));
-        w.str(tr(lang, " | alpha blend: ", " | mieszanie alfa: "));
-        w.str(test_status_name(info.blend_status));
-        let ok = info.blit_status == GPU_TEST_OK && info.blend_status == GPU_TEST_OK;
+        if info.fault_test == 0 {
+            w.str(tr(lang, " | alpha blend: ", " | mieszanie alfa: "));
+            w.str(test_status_name(info.blend_status));
+        } else {
+            // Where the first job failed, with raw registers for bug reports.
+            w.str(" ");
+            w.str(fault_test_name(info.fault_test));
+            w.str("/");
+            w.str(fault_stage_name(info.fault_stage));
+            for v in info.fault {
+                w.str(" ");
+                for byte in v.to_be_bytes() {
+                    w.str(hex2(byte).as_str());
+                }
+            }
+        }
+        let ok = info.blit_status == GPU_TEST_OK
+            && info.blend_status == GPU_TEST_OK
+            && info.fault_test == 0;
         let color = if ok {
             CYAN
         } else if info.blit_status == GPU_TEST_NOT_RUN {

@@ -8,8 +8,8 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 
 use libdelta::delta_abi::{
-    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_GPU_MEM_ALLOC, MSG_FB_PRESENT,
-    MSG_FB_SET_MODE, MSG_FB_V3D_POWER, SVC_FB, errno, pack_msg, unpack_msg,
+    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_GPU_MEM_ALLOC, MSG_FB_GPU_TARGET,
+    MSG_FB_PRESENT, MSG_FB_SET_MODE, MSG_FB_V3D_POWER, SVC_FB, errno, pack_msg, unpack_msg,
 };
 
 const FB_WIDTH: u32 = 640;
@@ -46,7 +46,7 @@ const TAG_MEM_LOCK: u32 = 0x0003_000D;
 const TAG_MEM_RELEASE: u32 = 0x0003_000F;
 /// `MEM_ALLOC` flags: `DIRECT` (`0xC000_0000` uncached alias, coherent with the ARM's
 /// non-cacheable mapping) | `ZERO`.
-const MEM_FLAGS_DIRECT_ZERO: u32 = (3 << 2) | (1 << 4);
+const MEM_FLAGS_DIRECT_ZERO: u32 = (1 << 2) | (1 << 4);
 /// Largest single GPU memory allocation `drv-fb` hands out.
 const GPU_MEM_MAX: u32 = 4 * 1024 * 1024;
 /// Tag response marker in the value-length word.
@@ -58,6 +58,8 @@ struct MailboxFb {
     dma_pa: usize,
     dma_va: usize,
     fb_va: usize,
+    /// Framebuffer address as the GPU sees it (uncached alias).
+    fb_bus: usize,
     width: u32,
     height: u32,
     pitch: u32,
@@ -200,6 +202,7 @@ impl MailboxFb {
         }
         if let Ok(va) = libdelta::map_fb_phys(fb_pa, fb_size as usize) {
             self.fb_va = va;
+            self.fb_bus = fb_pa + self.vc_bus_offset;
             self.width = req_w;
             self.height = req_h;
             self.pitch = pitch;
@@ -467,6 +470,7 @@ fn delta_main() -> usize {
         dma_pa: dma.phys_addr,
         dma_va: dma.user_va,
         fb_va: 0,
+        fb_bus: 0,
         width: FB_WIDTH,
         height: FB_HEIGHT,
         pitch: FB_WIDTH * 4,
@@ -539,6 +543,15 @@ fn delta_main() -> usize {
                 }
                 None => pkt.status = errno::ENOMEM as i32,
             },
+            MSG_FB_GPU_TARGET if fb.hw_active => {
+                pkt.width = fb.width;
+                pkt.height = fb.height;
+                pkt.pitch = fb.pitch;
+                pkt.shm_id = fb.fb_bus as u64;
+                pkt.shm_bytes = fb.vc_bus_offset as u32;
+                pkt.status = 0;
+            }
+            MSG_FB_GPU_TARGET => pkt.status = errno::ENODEV as i32,
             _ => pkt.status = errno::ENOSYS as i32,
         }
 

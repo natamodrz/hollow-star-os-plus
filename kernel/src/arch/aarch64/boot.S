@@ -160,7 +160,7 @@ _start:
     isb
 
     mrs  x1, sctlr_el1
-    ldr  x2, =0x101D                // M (0) | C (2) | SA (3) | SA0 (4) | I (12)
+    ldr  x2, =0x0400101D            // M (0) | C (2) | SA (3) | SA0 (4) | I (12) | UCI (26: EL0 dc cvac)
     orr  x1, x1, x2
     ldr  x2, =((1 << 19) | (1 << 24) | (1 << 25))
     bic  x1, x1, x2

@@ -15,8 +15,11 @@
 //!   dropdowns and overlays, and forwards other clicks / wheel steps to the active app
 //!   (`KeyCode::PointerClick` / `KeyCode::Scroll`).
 
+use core::cell::Cell;
+
 use libdelta_ui::anim::{Easing, animate, lerp_q16};
 use libdelta_ui::delta_abi::SVC_POWER;
+use libdelta_ui::delta_abi::gpu::{self, GpuComposePacket, GpuLayer, RENDERER_V3D};
 use libdelta_ui::delta_abi::power::{POWER_FLAG_CHARGING, PowerStatusPacket};
 use libdelta_ui::delta_abi::{
     AudioPacket, CLIPBOARD_MAX, DesktopPacket, FbPacket, IpcMessage, KBD_DIAG_KEYBOARD,
@@ -54,6 +57,8 @@ const SHADOW_STRENGTH: u8 = 90;
 
 /// How often the Topbar asks `svc.power` for the battery state.
 const POWER_POLL_MS: u64 = 5_000;
+/// Smaller damage (cursor moves) is copied by the CPU: cheaper than a GPU job over whole tiles.
+const GPU_MIN_PIXELS: i32 = 128 * 128;
 const SYS_ACT_ABOUT: u8 = 241;
 const SYS_ACT_SETUP: u8 = 242;
 const SYS_ACT_REBOOT: u8 = 243;
@@ -159,7 +164,15 @@ fn delta_main() -> usize {
     fb_canvas.clear(BG);
 
     let blur_shm = libdelta::shm_create(fb_bytes).ok();
-    let mut comp = CompositorState::new(fb_port, fb_shm_id, init_w, init_h, cfg, caps, blur_shm);
+    let mut comp = CompositorState::new(
+        fb_port,
+        (fb_shm_id, fb_va),
+        init_w,
+        init_h,
+        cfg,
+        caps,
+        blur_shm,
+    );
     comp.apply_cursor_colors();
 
     play_boot_chime(audio, comp.cfg.volume, comp.cfg.audio_route);
@@ -170,7 +183,7 @@ fn delta_main() -> usize {
         uart,
         "[el0/compositor] Desktop compositor ready (svc.desktop, USB HID kbd, Ubuntu UI).\n",
     );
-    log_dwm_renderer(uart);
+    comp.select_renderer(uart);
 
     let mut current_exec = [0u8; 64];
     let initial_path = if comp.cfg.setup_done {
@@ -212,6 +225,7 @@ fn delta_main() -> usize {
             let now_ms = libdelta::uptime_ms();
             if now_ms.saturating_sub(comp.last_power_ms) >= POWER_POLL_MS {
                 comp.last_power_ms = now_ms;
+                comp.select_renderer(uart);
                 if comp.poll_battery() {
                     comp.composite_and_present(&mut fb_canvas, child_shm);
                 }
@@ -454,6 +468,12 @@ struct CompositorState {
     app_drag_btn: u8,
     /// On-screen USB diagnostics shown while no keyboard / mouse is bound (`svc.kbd` `MSG_KBD_DIAG`).
     usb_diag: UsbDiag,
+    /// Frame canvas mapping (`fb_w * fb_h * 4` bytes), also sampled by the GPU.
+    fb_va: usize,
+    /// `svc.gpu` while it draws the frames; `None` = `drv-fb` copies them.
+    gpu: Cell<Option<usize>>,
+    /// `svc.gpu` was found (it registers only after its self-tests).
+    gpu_checked: bool,
 }
 
 const USB_DIAG_MAX: usize = 24;
@@ -527,7 +547,7 @@ fn query_usb_diag(kbd: usize, line: u8) -> Option<KbdDiagPacket> {
 impl CompositorState {
     fn new(
         fb_port: usize,
-        fb_shm_id: u64,
+        (fb_shm_id, fb_va): (u64, usize),
         fb_w: usize,
         fb_h: usize,
         cfg: OsConfig,
@@ -561,6 +581,9 @@ impl CompositorState {
             pointer_seen: false,
             app_drag_btn: 0,
             usb_diag: UsbDiag::new(),
+            fb_va,
+            gpu: Cell::new(None),
+            gpu_checked: false,
         }
     }
 
@@ -698,9 +721,11 @@ impl CompositorState {
         }
         let old_fb_shm = self.fb_shm_id;
         self.fb_shm_id = new_shm_id;
+        self.fb_va = new_va;
         self.fb_w = nw;
         self.fb_h = nh;
         let _ = libdelta::shm_unmap(old_fb_shm);
+        self.allow_gpu();
         self.blur_shm = libdelta::shm_create(new_bytes).ok();
 
         self.cursor.forget();
@@ -711,6 +736,81 @@ impl CompositorState {
         fb_canvas.clear(BG);
         self.flush_fb(self.cfg.brightness);
         0
+    }
+
+    /// Lets `svc.gpu` sample the current frame canvas; gives the GPU up if that fails.
+    fn allow_gpu(&self) {
+        if let Some(gpu) = self.gpu.get()
+            && libdelta::shm_allow_port(self.fb_shm_id, gpu).is_err()
+        {
+            self.gpu.set(None);
+        }
+    }
+
+    /// Presents the canvas with the GPU. `false` = not done, `drv-fb` has to copy it (small
+    /// damage, no GPU, or the GPU failed and is not used any more).
+    fn present_gpu(&self, brightness: u8, dirty: [u16; 4]) -> bool {
+        let Some(gpu) = self.gpu.get() else {
+            return false;
+        };
+        let (w, h) = (self.fb_w as u32, self.fb_h as u32);
+        let full = dirty[2] == 0 || dirty[3] == 0;
+        if !full && i32::from(dirty[2]) * i32::from(dirty[3]) < GPU_MIN_PIXELS {
+            return false;
+        }
+        let Some(t) = gpu::cl::TileRect::covering(dirty, w, h) else {
+            return true;
+        };
+        let px = |tile: u32, max: u32| (tile * gpu::cl::TILE_SIZE).min(max) as usize;
+        let (x0, y0, x1, y1) = (px(t.x0, w), px(t.y0, h), px(t.x1, w), px(t.y1, h));
+        let stride = self.fb_w * 4;
+        // SAFETY: `fb_va` maps `fb_w * fb_h * 4` bytes and the rectangle is clipped to the frame.
+        unsafe {
+            libdelta::cache_clean_rect(
+                self.fb_va + y0 * stride + x0 * 4,
+                stride,
+                (x1 - x0) * 4,
+                y1 - y0,
+            );
+        }
+        let mut pkt = GpuComposePacket {
+            width: w as u16,
+            height: h as u16,
+            dirty,
+            brightness,
+            count: 1,
+            ..GpuComposePacket::default()
+        };
+        pkt.layers[0] = GpuLayer {
+            shm_id: self.fb_shm_id as u32,
+            w: w as u16,
+            h: h as u16,
+            opacity: 255,
+            ..GpuLayer::default()
+        };
+        if libdelta::gpu_compose(gpu, &pkt).is_err() {
+            libdelta::print("[el0/compositor] GPU frame failed - using the CPU renderer\n");
+            self.gpu.set(None);
+            return false;
+        }
+        true
+    }
+
+    /// Picks the frame renderer once `svc.gpu` has finished its self-tests, and logs it.
+    fn select_renderer(&mut self, uart: usize) {
+        if self.gpu_checked {
+            return;
+        }
+        let Ok(cap) = libdelta::service_lookup(libdelta_ui::delta_abi::SVC_GPU) else {
+            return;
+        };
+        self.gpu_checked = true;
+        let info = libdelta::gpu_info(cap).unwrap_or_default();
+        if info.renderer == RENDERER_V3D {
+            self.gpu.set(Some(cap));
+            self.allow_gpu();
+        }
+        log_dwm_renderer(uart, &info);
     }
 
     fn flush_fb(&self, brightness: u8) {
@@ -731,6 +831,16 @@ impl CompositorState {
                 [x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16]
             }
             None => [0; 4],
+        };
+        let had_gpu = self.gpu.get().is_some();
+        if self.present_gpu(brightness, dirty) {
+            return;
+        }
+        // A GPU job that just failed may have left half-drawn tiles: repaint everything.
+        let dirty = if had_gpu && self.gpu.get().is_none() {
+            [0; 4]
+        } else {
+            dirty
         };
         let pkt = FbPacket {
             shm_id: self.fb_shm_id,
@@ -2130,11 +2240,7 @@ fn user_partition_mib(vfs: usize) -> u32 {
 }
 
 /// Logs which path composes DWM frames (`svc.gpu`; the CPU renderer when no V3D is usable).
-fn log_dwm_renderer(uart: usize) {
-    let info = libdelta::service_lookup(libdelta_ui::delta_abi::SVC_GPU)
-        .ok()
-        .and_then(|cap| libdelta::gpu_info(cap).ok())
-        .unwrap_or_default();
+fn log_dwm_renderer(uart: usize, info: &gpu::GpuInfoPacket) {
     let mut line = [0u8; 200];
     let mut w = BufWriter::new(&mut line);
     w.str("[el0/compositor] DWM renderer: ");
@@ -2150,7 +2256,7 @@ fn log_dwm_renderer(uart: usize) {
         w.str(libdelta_ui::delta_abi::gpu::test_status_name(
             info.blend_status,
         ));
-        w.str("; GPU composition arrives in TBA-2.3b)\n");
+        w.str(")\n");
     } else {
         w.str(" (no V3D - software fallback)\n");
     }
