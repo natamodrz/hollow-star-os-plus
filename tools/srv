@@ -1,0 +1,150 @@
+#!/bin/sh
+# srv — check, wake (Wake-on-LAN) and shut down the remote build server.
+#
+#   srv status        is it up? (SSH port reachable) + uptime
+#   srv wake [secs]   send a Wake-on-LAN magic packet if it is down, wait until SSH answers
+#   srv off  [secs]   shut it down (sudo -n systemctl poweroff), wait until it is gone
+#   srv ssh [cmd...]  open an SSH session / run a command
+#
+# Configuration (never committed — this repository is public):
+#   ${SRV_CONFIG:-$HOME/.config/srv/srv.conf}, a shell fragment such as
+#     SRV_HOST=192.168.0.15
+#     SRV_USER=builder
+#     SRV_MAC=aa:bb:cc:dd:ee:ff
+#     SRV_BCAST=192.168.0.255     # optional, defaults to 255.255.255.255
+#   Variables already set in the environment win over the file.
+#
+# Server side: enable Wake-on-LAN on the wired NIC persistently, e.g. with netplan
+#   /etc/netplan/60-wake-on-lan.yaml:  network: {version: 2, ethernets: {eno1: {wakeonlan: true}}}
+# then `sudo netplan generate && sudo ethtool -s eno1 wol g`. `srv off` needs passwordless
+# sudo for systemctl poweroff. Waking only works from the same LAN (broadcast).
+
+conf="${SRV_CONFIG:-$HOME/.config/srv/srv.conf}"
+if [ -r "$conf" ]; then
+  # Keep values the caller exported explicitly.
+  _h="$SRV_HOST" _u="$SRV_USER" _m="$SRV_MAC" _b="$SRV_BCAST"
+  # shellcheck disable=SC1090
+  . "$conf"
+  SRV_HOST="${_h:-$SRV_HOST}" SRV_USER="${_u:-$SRV_USER}"
+  SRV_MAC="${_m:-$SRV_MAC}" SRV_BCAST="${_b:-$SRV_BCAST}"
+fi
+
+HOST="$SRV_HOST"
+SSH_USER="${SRV_USER:-$(id -un)}"
+MAC="$SRV_MAC"
+BCAST="${SRV_BCAST:-255.255.255.255}"
+
+usage() {
+  sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "$1" in -h|--help|help) usage; exit 0 ;; esac
+
+if [ -z "$HOST" ]; then
+  echo "srv: SRV_HOST is not set (create $conf, see 'sed -n 9,15p $0')" >&2
+  exit 2
+fi
+
+is_up() {
+  # BSD nc (macOS) uses -G for the connect timeout, OpenBSD/GNU nc on Linux uses -w.
+  if [ "$(uname -s)" = Darwin ]; then
+    nc -z -G 2 "$HOST" 22 >/dev/null 2>&1
+  else
+    nc -z -w 2 "$HOST" 22 >/dev/null 2>&1
+  fi
+}
+
+send_magic() {
+  python3 - "$MAC" "$BCAST" <<'EOF'
+import socket, sys
+mac = bytes.fromhex(sys.argv[1].replace(":", "").replace("-", ""))
+if len(mac) != 6:
+    sys.exit(3)
+packet = b"\xff" * 6 + mac * 16
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+sent = 0
+for addr in dict.fromkeys((sys.argv[2], "255.255.255.255")):
+    for port in (9, 7):
+        try:
+            s.sendto(packet, (addr, port))
+            sent += 1
+        except OSError:
+            pass
+sys.exit(0 if sent else 1)
+EOF
+}
+
+wait_for() {
+  # wait_for up|down SECONDS
+  want="$1"
+  left="$2"
+  while [ "$left" -gt 0 ]; do
+    if is_up; then state=up; else state=down; fi
+    [ "$state" = "$want" ] && return 0
+    sleep 3
+    left=$((left - 3))
+  done
+  return 1
+}
+
+case "${1:-status}" in
+  status)
+    if is_up; then
+      up=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$SSH_USER@$HOST" 'uptime -p' 2>/dev/null)
+      echo "srv: $HOST is UP${up:+ ($up)}"
+    else
+      echo "srv: $HOST is DOWN (no SSH answer)"
+      exit 1
+    fi
+    ;;
+  wake)
+    if is_up; then
+      echo "srv: $HOST is already up"
+      exit 0
+    fi
+    if [ -z "$MAC" ]; then
+      echo "srv: SRV_MAC is not set, cannot send a magic packet" >&2
+      exit 2
+    fi
+    secs="${2:-180}"
+    for _ in 1 2 3; do
+      send_magic || { echo "srv: could not send the magic packet (bad SRV_MAC?)" >&2; exit 2; }
+      sleep 1
+    done
+    echo "srv: magic packet sent to $MAC, waiting up to ${secs}s for SSH..."
+    start=$(date +%s)
+    if wait_for up "$secs"; then
+      echo "srv: $HOST is UP after $(( $(date +%s) - start ))s"
+    else
+      echo "srv: $HOST did not come up within ${secs}s (check BIOS Wake-on-LAN / power)" >&2
+      exit 1
+    fi
+    ;;
+  off)
+    if ! is_up; then
+      echo "srv: $HOST is already down"
+      exit 0
+    fi
+    secs="${2:-90}"
+    ssh -o BatchMode=yes -o ConnectTimeout=5 "$SSH_USER@$HOST" 'sudo -n systemctl poweroff' >/dev/null 2>&1
+    echo "srv: shutdown requested, waiting up to ${secs}s..."
+    if wait_for down "$secs"; then
+      echo "srv: $HOST is DOWN"
+    else
+      echo "srv: $HOST still answers after ${secs}s" >&2
+      exit 1
+    fi
+    ;;
+  ssh)
+    shift
+    exec ssh "$SSH_USER@$HOST" "$@"
+    ;;
+  -h|--help|help)
+    usage
+    ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac
