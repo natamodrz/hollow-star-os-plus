@@ -3,7 +3,7 @@ name = "setup-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Hollow Star OS+ 1st Setup Wizard (.hsapp)"
+description = "Hollow Star OS Deck 1st Setup Wizard (.hsapp)"
 
 [[bin]]
 name = "setup"

@@ -2,7 +2,7 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Userspace (`EL0`) UART driver server for Hollow Star OS+.
+//! Userspace (`EL0`) UART driver server for Hollow Star OS Deck.
 //!
 //! Receives [`delta_abi::MSG_UART_WRITE`] / [`delta_abi::MSG_UART_READ`] messages over
 //! its registered IPC port (`svc.uart`) using its isolated 4 KiB Device MMIO page.

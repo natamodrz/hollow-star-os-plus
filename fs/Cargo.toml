@@ -3,7 +3,7 @@ name = "vfs-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Userspace (EL0) VFS, MBR, FAT32, and ext2 server for Hollow Star OS+"
+description = "Userspace (EL0) VFS, MBR, FAT32, and ext2 server for Hollow Star OS Deck"
 
 [lib]
 name = "vfs_core"

@@ -15,7 +15,7 @@ fn panic(_: &PanicInfo) -> ! {
     }
 }
 
-/// Returns the canonical `Hollow Star OS+` shared runtime ABI version (`0.6.2`).
+/// Returns the canonical `Hollow Star OS Deck` shared runtime ABI version (`0.6.2`).
 #[unsafe(no_mangle)]
 pub extern "C" fn delta_kit_abi_version() -> u32 {
     0x0006_0200

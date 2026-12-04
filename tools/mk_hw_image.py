@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local real-hardware test SD card image builder for Hollow Star OS+.
+"""Local real-hardware test SD card image builder for Hollow Star OS Deck.
 
 Generates a ready-to-flash 3-partition MBR `.img` inside `target/` ONLY
 (never writes to `releases/` and never creates GitHub Releases) containing:
@@ -82,7 +82,7 @@ def ensure_firmware_files(
 
 def build_config_txt(board: str, uart: str) -> bytes:
     lines = [
-        f"# Hollow Star OS+ Real Hardware Test Config (board={board}, uart={uart})",
+        f"# Hollow Star OS Deck Real Hardware Test Config (board={board}, uart={uart})",
         "arm_64bit=1",
         "kernel=kernel8.img",
         "enable_uart=1",
@@ -117,7 +117,7 @@ Przykłady użycia / Usage examples:
        --uart pl011 \\
        --kernel-img target/kernel8.img \\
        --userland-dir target/userland/aarch64-unknown-none/release \\
-       --out target/hollow-star-os-plus-raspi3b-pl011-hw-test.img
+       --out target/hollow-star-os-deck-raspi3b-pl011-hw-test.img
 
   3) Tryb offline (z lokalnym cache firmware RPi bez pobierania z internetu):
      PYTHONPATH=tools python3 tools/mk_hw_image.py \\
@@ -125,7 +125,7 @@ Przykłady użycia / Usage examples:
        --kernel-img target/kernel8-hw-raspi02w.img \\
        --userland-dir target/userland/aarch64-unknown-none/release \\
        --firmware-dir target/rpi-firmware --skip-firmware-download \\
-       --out target/hollow-star-os-plus-raspi02w-pl011-hw-test.img
+       --out target/hollow-star-os-deck-raspi02w-pl011-hw-test.img
 """
     parser = argparse.ArgumentParser(
         description="Build local real-hardware test SD image for Raspberry Pi 3B / Zero 2 W.",

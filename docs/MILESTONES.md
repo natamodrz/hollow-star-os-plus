@@ -1,4 +1,4 @@
-# Roadmap kamieni milowych — Hollow Star OS+ (Delta Kernel)
+# Roadmap kamieni milowych — Hollow Star OS Deck (Delta Kernel)
 
 Dokument definiuje wszystkie kamienie milowe projektu od pierwszego uruchomienia kodu w Ruście na QEMU `raspi3b` po kompletny system mikrojądrowy z interfejsem graficznym i multimediami czasu rzeczywistego.
 
@@ -27,7 +27,7 @@ Dokument definiuje wszystkie kamienie milowe projektu od pierwszego uruchomienia
   - Szkielet Cargo Workspace (`kernel/`, `hal/hal-core/`, `hal/board-raspi3b/`), `rust-toolchain.toml`, `.cargo/config.toml` (`aarch64-unknown-none`), `delta.sh` i `run-qemu.sh`.
   - Cechy `SerialConsole` i `Board` w `hal-core` oraz bezalokacyjny parser FDT/DTB (`Dtb`).
   - Odizolowanie adresów MMIO BCM2837 (`0x3F00_0000`) i skryptu linkera (`0x80000`) w `board-raspi3b`.
-  - AArch64 `_start`: parkowanie rdzeni pomocniczych (`MPIDR_EL1`), zejście `EL3 -> EL2 -> EL1h`, odblokowanie FP/SIMD, osobna sekcja stosu `.stack`, wyzerowanie `.bss`, baner `"Hollow Star OS+ / Delta Kernel"`.
+  - AArch64 `_start`: parkowanie rdzeni pomocniczych (`MPIDR_EL1`), zejście `EL3 -> EL2 -> EL1h`, odblokowanie FP/SIMD, osobna sekcja stosu `.stack`, wyzerowanie `.bss`, baner `"Hollow Star OS Deck / Delta Kernel"`.
   - Obsługa zarówno `PL011 (UART0)`, jak i opcjonalnego `Mini-UART (UART1)`.
 - **Kryterium akceptacji:** `./delta.sh ci` zalicza `fmt`, `clippy`, 4 testy `hal-core` oraz smoke test w QEMU `raspi3b`.
 

@@ -3,7 +3,7 @@ name = "drv-uart"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Userspace (EL0) UART server for Hollow Star OS+"
+description = "Userspace (EL0) UART server for Hollow Star OS Deck"
 
 [[bin]]
 name = "drv-uart"

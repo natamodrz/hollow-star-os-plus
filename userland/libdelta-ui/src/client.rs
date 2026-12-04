@@ -1,4 +1,4 @@
-//! EL0 client wrapper for the Hollow Star OS+ Desktop Compositor (`svc.desktop`).
+//! EL0 client wrapper for the Hollow Star OS Deck Desktop Compositor (`svc.desktop`).
 
 use crate::delta_abi::{
     CLIPBOARD_MAX, DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET,

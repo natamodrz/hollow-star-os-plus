@@ -3,7 +3,7 @@ name = "drv-sd"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Userspace (EL0) BCM2837 EMMC/SDHCI block driver server for Hollow Star OS+"
+description = "Userspace (EL0) BCM2837 EMMC/SDHCI block driver server for Hollow Star OS Deck"
 
 [[bin]]
 name = "drv-sd"

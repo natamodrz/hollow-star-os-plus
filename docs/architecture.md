@@ -1,8 +1,8 @@
-# Architektura Hollow Star OS+ (Delta Microkernel)
+# Architektura Hollow Star OS Deck (Delta Microkernel)
 
 ## 1. Wizja i zasady projektowe
 
-**Hollow Star OS+** to modularny, uniksopodobny system operacyjny napisany w języku **Rust** (`no_std` dla jądra i warstwy HAL, modularne serwery w przestrzeni użytkownika).
+**Hollow Star OS Deck** to modularny, uniksopodobny system operacyjny napisany w języku **Rust** (`no_std` dla jądra i warstwy HAL, modularne serwery w przestrzeni użytkownika).
 
 - **Jądro:** **Delta Kernel** — ścisłe mikrojądro działające w trybie uprzywilejowanym **EL1** (AArch64).
 - **Minimalne TCB (Trusted Computing Base):** w EL1 pozostaje wyłącznie to, co niezbędne do izolacji pamięci, komunikacji międzyprocesowej (IPC), przełączania wątków oraz dystrybucji przerwań sprzętowych.

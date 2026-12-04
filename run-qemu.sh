@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Hollow Star OS+ — QEMU Runner for Raspberry Pi 3B (raspi3b)
+# Hollow Star OS Deck — QEMU Runner for Raspberry Pi 3B (raspi3b)
 # Supports standalone usage (./run-qemu.sh [--smoke]) and Cargo runner invocation
 # (./run-qemu.sh <path-to-elf>).
 

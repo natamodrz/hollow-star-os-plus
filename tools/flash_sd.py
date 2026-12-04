@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Cross-platform (macOS / Linux) SD card detector and interactive image flasher
-for Hollow Star OS+ test images built by `build-test-image.sh`.
+for Hollow Star OS Deck test images built by `build-test-image.sh`.
 """
 
 from __future__ import annotations
@@ -262,7 +262,12 @@ def find_existing_hw_images() -> list[Path]:
     target_dir = REPO_ROOT / "target"
     if not target_dir.exists():
         return []
-    return sorted(target_dir.glob("hollow-star-os-plus-*-hw-test.img"))
+    # hollow-star-os-plus-*: images built before the project was renamed (v0.8.3).
+    return [
+        img
+        for name in ("deck", "plus")
+        for img in sorted(target_dir.glob(f"hollow-star-os-{name}-*-hw-test.img"))
+    ]
 
 
 def ask_reuse_or_rebuild(candidates: list[Path]) -> Path | None:
@@ -330,7 +335,7 @@ def select_device_and_build(
         else:
             print("")
             print("==================================================================")
-            print("  Etap 1/2: Wybór urządzenia docelowego Hollow Star OS+")
+            print("  Etap 1/2: Wybór urządzenia docelowego Hollow Star OS Deck")
             print("==================================================================")
             for idx, (slug, desc) in enumerate(SUPPORTED_BOARDS, start=1):
                 default_tag = " [domyślna]" if idx == 1 else ""
@@ -358,12 +363,14 @@ def select_device_and_build(
                 u_ans = "1"
             uart = "mini" if u_ans in ("2", "mini") else "pl011"
 
-    out_img = REPO_ROOT / "target" / f"hollow-star-os-plus-{board}-{uart}-hw-test.img"
-    if out_img.exists():
+    out_img = REPO_ROOT / "target" / f"hollow-star-os-deck-{board}-{uart}-hw-test.img"
+    old_img = out_img.with_name(out_img.name.replace("-deck-", "-plus-", 1))
+    existing = [img for img in (out_img, old_img) if img.exists()]
+    if existing:
         if no_build:
-            print(f"[flash] Używam istniejącego obrazu (--no-build): {out_img}")
-            return out_img
-        reused = ask_reuse_or_rebuild([out_img])
+            print(f"[flash] Używam istniejącego obrazu (--no-build): {existing[0]}")
+            return existing[0]
+        reused = ask_reuse_or_rebuild(existing)
         if reused is not None:
             return reused
 
@@ -386,7 +393,7 @@ def select_device_and_build(
         cmd.append("--skip-firmware-download")
 
     print("")
-    print(f"[flash] Buduję Hollow Star OS+ dla '{board}' (UART={uart})...")
+    print(f"[flash] Buduję Hollow Star OS Deck dla '{board}' (UART={uart})...")
     subprocess.run(cmd, cwd=REPO_ROOT, check=True)
     return out_img
 
@@ -402,13 +409,13 @@ Przykłady użycia / Usage examples:
      python3 tools/flash_sd.py --board raspi02w --uart mini --disk /dev/disk4
 
   3) Wgranie gotowego obrazu .img (pomija Etap 1):
-     python3 tools/flash_sd.py --image target/hollow-star-os-plus-raspi3b-pl011-hw-test.img
+     python3 tools/flash_sd.py --image target/hollow-star-os-deck-raspi3b-pl011-hw-test.img
 
   4) Tylko lista wykrytych dysków:
      python3 tools/flash_sd.py --list
 """
     parser = argparse.ArgumentParser(
-        description="Select target device, build Hollow Star OS+ hardware image, and flash SD card.",
+        description="Select target device, build Hollow Star OS Deck hardware image, and flash SD card.",
         epilog=examples,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

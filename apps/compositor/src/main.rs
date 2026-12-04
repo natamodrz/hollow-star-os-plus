@@ -2,7 +2,7 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Hollow Star OS+ Display Compositor (`/system/bin/compositor.elf`).
+//! Hollow Star OS Deck Display Compositor (`/system/bin/compositor.elf`).
 //!
 //! Responsibilities (`svc.desktop`):
 //! - Displays the animated **Boot Logo** on startup before entering `Setup.hsapp` or Desktop (`Launcher.hsapp`).
@@ -634,7 +634,11 @@ impl CompositorState {
             match idx {
                 0 => (tr(lang, "Open Start", "Otworz Start"), SYS_ACT_PRIMARY),
                 1 => (
-                    tr(lang, "About Hollow Star+", "O systemie Hollow Star+"),
+                    tr(
+                        lang,
+                        "About Hollow Star OS Deck",
+                        "O systemie Hollow Star OS Deck",
+                    ),
                     SYS_ACT_ABOUT,
                 ),
                 2 => (
@@ -654,7 +658,11 @@ impl CompositorState {
                     SYS_ACT_PRIMARY,
                 ),
                 1 => (
-                    tr(lang, "About Hollow Star+", "O systemie Hollow Star+"),
+                    tr(
+                        lang,
+                        "About Hollow Star OS Deck",
+                        "O systemie Hollow Star OS Deck",
+                    ),
                     SYS_ACT_ABOUT,
                 ),
                 2 => (
@@ -992,7 +1000,7 @@ impl CompositorState {
         c.clear(BG);
         c.fill_rect_alpha(cx - 84, cy - 52, 168, 104, 0x001E_2942, 90);
         c.draw_arc_star(cx, cy, 38, ACCENT_YELLOW, ACCENT_AMBER);
-        c.draw_text_centered(cx, cy + 44, "HOLLOW STAR OS+", TEXT, 1);
+        c.draw_text_centered(cx, cy + 44, "HOLLOW STAR OS DECK", TEXT, 1);
 
         let bar_w = 280i32;
         let bar_x = cx - bar_w / 2;
@@ -1046,7 +1054,7 @@ impl CompositorState {
             c.fill_rect_alpha(cx - 84, cy - 52, 168, 104, 0x001E_2942, 90);
             let r = 24 + (14 * prog) / 255;
             c.draw_arc_star(cx, cy, r, ACCENT_YELLOW, ACCENT_AMBER);
-            c.draw_text_centered(cx, cy + 44, "HOLLOW STAR OS+", TEXT, 1);
+            c.draw_text_centered(cx, cy + 44, "HOLLOW STAR OS DECK", TEXT, 1);
 
             c.draw_arc_box(
                 bar_x,
@@ -1101,14 +1109,14 @@ impl CompositorState {
         let title = if is_reboot {
             tr(
                 lang,
-                "Rebooting Hollow Star OS+...",
+                "Rebooting Hollow Star OS Deck...",
                 "Restartowanie systemu...",
             )
         } else {
             tr(
                 lang,
-                "Shutting down Hollow Star OS+...",
-                "Wylaczanie systemu Hollow Star OS+...",
+                "Shutting down Hollow Star OS Deck...",
+                "Wylaczanie systemu Hollow Star OS Deck...",
             )
         };
         c.draw_text_centered(cx, rect.y + 94, title, TEXT, 1);
@@ -1498,7 +1506,7 @@ impl CompositorState {
         c.draw_text_centered(
             x + w / 2,
             y + 60,
-            concat!("Hollow Star OS+ v", env!("CARGO_PKG_VERSION")),
+            concat!("Hollow Star OS Deck v", env!("CARGO_PKG_VERSION")),
             TEXT,
             1,
         );
@@ -1729,7 +1737,7 @@ impl CompositorState {
             OK_GREEN,
             1,
         );
-        c.draw_text_right(r.x + r.w - 18, r.y + 9, "Hollow Star OS+", CYAN);
+        c.draw_text_right(r.x + r.w - 18, r.y + 9, "Hollow Star OS Deck", CYAN);
     }
 
     fn poll_unified_key(

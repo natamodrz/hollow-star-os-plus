@@ -1,4 +1,4 @@
-# Hollow Star OS+ (Delta Kernel)
+# Hollow Star OS Deck (Delta Kernel)
 
 > [!WARNING]
 > **Vibe-Coded Project Notice:** This project is **vibe-coded** — built and iterated rapidly with AI coding assistance (`Google Antigravity` and `Claude Code`). While every kernel milestone is tested under `qemu-system-aarch64 -M raspi3b`, treat this OS and microkernel as experimental hobby software: review code and hardware wiring before flashing physical SD cards, keep backups of important data, and report or PR any edge-case bugs you encounter.
@@ -40,8 +40,8 @@ A modular, Unix-like operating system written in **Rust** (`no_std` **Delta Micr
 ## Prebuilt Downloads (`.img`)
 
 Once versioned board images are published, downloadable `.img` binaries for `raspi3b` and `raspi02w` will be attached directly as assets under **[GitHub Releases](../../releases)** using the naming scheme:
-- `hollow-star-os-plus-raspi3b-vX.Y.Z.img`
-- `hollow-star-os-plus-raspi02w-vX.Y.Z.img`
+- `hollow-star-os-deck-raspi3b-vX.Y.Z.img`
+- `hollow-star-os-deck-raspi02w-vX.Y.Z.img`
 
 *(Currently in pre-`v1.0.0` kernel milestone development — build from source below.)*
 

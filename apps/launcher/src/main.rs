@@ -2,7 +2,7 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Hollow Star OS+ Desktop Wallpaper, Bottom-Left Start Dock & Centered Start Window
+//! Hollow Star OS Deck Desktop Wallpaper, Bottom-Left Start Dock & Centered Start Window
 //! (`/system/apps/Launcher.hsapp/exec`).
 //!
 //! Layout:

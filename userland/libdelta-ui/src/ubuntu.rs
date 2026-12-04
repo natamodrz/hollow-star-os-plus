@@ -1,5 +1,5 @@
 //! Original GNU GPL v3.0 humanist geometric sans font (Ubuntu-inspired) and
-//! crisp `8x14` monospace console font for Hollow Star OS+.
+//! crisp `8x14` monospace console font for Hollow Star OS Deck.
 //!
 //! Design characteristics (Ubuntu-styled):
 //! - Open, rounded geometric apertures (`o e c a s`) with confident 1-2px balanced strokes

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds a 3-partition MBR SD card image for Hollow Star OS+ (`v0.8.2-rc.8`):
+"""Builds a 3-partition MBR SD card image for Hollow Star OS Deck (`v0.8.3-rc.8`):
   1. Partition 1 (`0x0C` FAT32/VFAT) -> `/boot`   (firmware boot files, config.txt, kernel8.img)
   2. Partition 2 (`0xDF` DeltaFS)    -> `/system` (shell.elf, compositor.elf, modular .hsapp bundles)
   3. Partition 3 (`0xDF` DeltaFS)    -> `/user`   (notes, config, media, user apps + free tail/expand)
@@ -433,7 +433,7 @@ def build_image(
     user_mb: int | None = None,
     boot_files: dict[str, bytes] | None = None,
 ) -> int:
-    """Builds a 3-partition Hollow Star OS+ MBR image and writes it to `out_path`."""
+    """Builds a 3-partition Hollow Star OS Deck MBR image and writes it to `out_path`."""
     required = {
         "shell": userland_dir / "shell",
         "compositor": userland_dir / "compositor",
@@ -492,7 +492,7 @@ def build_image(
     boot = Fat32Builder(BOOT_START, boot_sectors)
     boot.add_file(
         "README.TXT",
-        b"Hollow Star OS+ Boot Partition (FAT32). Place config.txt, firmware, and kernel8.img here.\n",
+        b"Hollow Star OS Deck Boot Partition (FAT32). Place config.txt, firmware, and kernel8.img here.\n",
     )
     if boot_files:
         for fname, data in boot_files.items():
@@ -549,7 +549,7 @@ def build_image(
         "Hello.hsapp",
         bins["hello"],
         "info.txt",
-        b"Hello.hsapp v0.8.2-rc.8 (.hsapp bundle verified on System DeltaFS!)",
+        b"Hello.hsapp v0.8.3-rc.8 (.hsapp bundle verified on System DeltaFS!)",
     )
     _add_hsapp(
         sysfs,
@@ -557,7 +557,7 @@ def build_image(
         "Setup.hsapp",
         bins["setup"],
         "info.txt",
-        b"Hollow Star OS+ 1st Setup Wizard v0.8.2-rc.8",
+        b"Hollow Star OS Deck 1st Setup Wizard v0.8.3-rc.8",
     )
     _add_hsapp(
         sysfs,
@@ -565,7 +565,7 @@ def build_image(
         "Launcher.hsapp",
         bins["launcher"],
         "info.txt",
-        b"Hollow Star OS+ App Grid Launcher v0.8.2-rc.8",
+        b"Hollow Star OS Deck App Grid Launcher v0.8.3-rc.8",
     )
     _add_hsapp(
         sysfs,
@@ -573,7 +573,7 @@ def build_image(
         "Terminal.hsapp",
         bins["terminal"],
         "info.txt",
-        b"Hollow Star OS+ Terminal Emulator v0.8.2-rc.8",
+        b"Hollow Star OS Deck Terminal Emulator v0.8.3-rc.8",
     )
     _add_hsapp(
         sysfs,
@@ -581,7 +581,7 @@ def build_image(
         "Apps.hsapp",
         bins["hollow-star"],
         "banner.txt",
-        b"Hollow Star OS+ v0.8.2-rc.8 / Core Applications Suite",
+        b"Hollow Star OS Deck v0.8.3-rc.8 / Core Applications Suite",
     )
     sysfs.write_to_image(img)
 
@@ -594,7 +594,7 @@ def build_image(
     usrfs.add_file(
         notes_dir,
         "welcome.md",
-        b"# Hollow Star OS+ User Partition (DeltaFS)\n\n"
+        b"# Hollow Star OS Deck User Partition (DeltaFS)\n\n"
         b"- Boot (`/boot`): FAT32 / VFAT\n"
         b"- System (`/system`): DeltaFS (WAL journal)\n"
         b"- User (`/user`): DeltaFS (WAL journal + auto-expand)\n"
@@ -617,7 +617,7 @@ def build_image(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build Hollow Star OS+ QEMU SD card image.")
+    parser = argparse.ArgumentParser(description="Build Hollow Star OS Deck QEMU SD card image.")
     parser.add_argument("userland_dir", type=Path, help="Path to target/userland/<triple>/release")
     parser.add_argument("out_img", type=Path, help="Output image path (e.g. target/sdcard.img)")
     args = parser.parse_args()

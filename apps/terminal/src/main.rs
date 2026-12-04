@@ -143,7 +143,7 @@ fn delta_main() -> usize {
     let mut term = Terminal::new();
     term.println_wrapped(
         concat!(
-            "Hollow Star OS+ Terminal Emulator v",
+            "Hollow Star OS Deck Terminal Emulator v",
             env!("CARGO_PKG_VERSION"),
             " (Ubuntu / Mono 8x14)"
         ),

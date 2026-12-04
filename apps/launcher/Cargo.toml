@@ -3,7 +3,7 @@ name = "launcher-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Hollow Star OS+ Modular .hsapp Grid Launcher (.hsapp)"
+description = "Hollow Star OS Deck Modular .hsapp Grid Launcher (.hsapp)"
 
 [[bin]]
 name = "launcher"

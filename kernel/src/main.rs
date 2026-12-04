@@ -2,7 +2,7 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Delta Kernel — strict microkernel entry point for Hollow Star OS+.
+//! Delta Kernel — strict microkernel entry point for Hollow Star OS Deck.
 
 mod arch;
 mod board;
@@ -68,7 +68,7 @@ pub extern "C" fn kernel_main(dtb_ptr: usize) -> ! {
         );
         let _ = writeln!(
             out,
-            "  Hollow Star OS+ / Delta Kernel (v{})",
+            "  Hollow Star OS Deck / Delta Kernel (v{})",
             env!("CARGO_PKG_VERSION")
         );
         let _ = writeln!(out, "  Arch: aarch64 | EL: EL{el} | Core: {core}");

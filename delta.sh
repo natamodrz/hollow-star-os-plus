@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # =========================================================
-# Konfiguracja Hollow Star OS+ (Delta Kernel)
+# Konfiguracja Hollow Star OS Deck (Delta Kernel)
 # =========================================================
 TARGET="${TARGET:-aarch64-unknown-none}"
 KERNEL_PKG="${KERNEL_PKG:-kernel}"

@@ -795,7 +795,7 @@ fn render_overview(c: &mut Canvas, lang: Lang, ov: &Overview<'_>) {
     y += 26;
     let mut v = [0u8; 64];
     let mut vw = BufWriter::new(&mut v);
-    vw.str("Hollow Star OS+ v");
+    vw.str("Hollow Star OS Deck v");
     vw.str(env!("CARGO_PKG_VERSION"));
     c.draw_text(x, y, vw.as_str(), MUTED);
 }

@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-//! First EL0 userspace process (`init`, Mach `launchd` role) for Hollow Star OS+.
+//! First EL0 userspace process (`init`, Mach `launchd` role) for Hollow Star OS Deck.
 //!
 //! Waits for core EL0 system extensions (`svc.uart`, `svc.vfs`, `svc.fb`, `svc.audio`, `svc.kbd`),
 //! loads `/system/Library/Extensions/DeltaDiag.dkex/exec` from DeltaFS, and starts

@@ -1,7 +1,7 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Userspace runtime, IPC, shared memory, and VFS/process helpers (`EL0`) for Hollow Star OS+.
+//! Userspace runtime, IPC, shared memory, and VFS/process helpers (`EL0`) for Hollow Star OS Deck.
 
 pub use delta_abi;
 pub mod dyld;

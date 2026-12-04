@@ -3,7 +3,7 @@ name = "board-raspi3b"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Raspberry Pi 3B (BCM2837) board support crate for Hollow Star OS+"
+description = "Raspberry Pi 3B (BCM2837) board support crate for Hollow Star OS Deck"
 
 [features]
 default = []

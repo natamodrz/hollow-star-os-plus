@@ -3,7 +3,7 @@ name = "board-raspi02w"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Raspberry Pi Zero 2 W (RP3A0 / BCM2837, 512 MiB) board support crate for Hollow Star OS+"
+description = "Raspberry Pi Zero 2 W (RP3A0 / BCM2837, 512 MiB) board support crate for Hollow Star OS Deck"
 
 [features]
 default = []

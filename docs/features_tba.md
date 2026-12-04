@@ -1,6 +1,6 @@
-# Planowane funkcje (`TBA`) — Hollow Star OS+ (Delta Kernel)
+# Planowane funkcje (`TBA`) — Hollow Star OS Deck (Delta Kernel)
 
-Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Plus`** (aktualna wersja: `v0.8.2-rc.8`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
+Dokument definiuje szczegółową mapę drogową poprawek i nowych funkcji UI/UX oraz podsystemów jądra/userlandu zaplanowanych do wdrożenia w kolejnych etapach **`Hollow Star OS Deck`** (aktualna wersja: `v0.8.3-rc.8`), w formacie analogicznym do [MILESTONES.md](MILESTONES.md).
 
 > Zasada nadrzędna pozostaje bez zmian: zero hardcodowanych adresów MMIO w `kernel/`, pełna izolacja EL0/capabilities, brak regresji w `./delta.sh ci` (QEMU `raspi3b` + testy hosta) oraz spójność kanonicznego `delta-abi` z `hollow-star-os` (Standard).
 >
@@ -288,7 +288,7 @@ Ułatwienie przenoszenia istniejących programów, bibliotek oraz gier open-sour
 - **Narzędzia i poradnik portowania (`docs/PORTING_LINUX.md` + szablon builda):**
   - Gotowy skrypt/konfiguracja cross-kompilacji (Cargo target / CMake toolchain file + pakowarka tworząca strukturę `<App>.hsapp/{Assets,exec,icon.png}` oraz domyślny profil sandboxa).
 - **Kryterium akceptacji:**
-  - Działająca powłoka `bash` i podstawowe narzędzia `busybox`/`toybox` w `Terminal.hsapp` (potoki, skrypty, operacje na VFS) oraz przeportowanie wybranego programu/gry CLI i GUI z Linuksa jako `.hsapp` na Hollow Star OS+ przy pełnej zgodności z `build-test-image.sh`.
+  - Działająca powłoka `bash` i podstawowe narzędzia `busybox`/`toybox` w `Terminal.hsapp` (potoki, skrypty, operacje na VFS) oraz przeportowanie wybranego programu/gry CLI i GUI z Linuksa jako `.hsapp` na Hollow Star OS Deck przy pełnej zgodności z `build-test-image.sh`.
 
 ---
 
@@ -296,12 +296,12 @@ Ułatwienie przenoszenia istniejących programów, bibliotek oraz gier open-sour
 Ujednolicenie i automatyzacja procesu kompilacji całego systemu operacyjnego, jego komponentów oraz portowanych aplikacji przy pomocy powtarzalnych **receptur budowania**:
 
 - **Receptury systemowe (`recipes/system/` / kontener + skrypty wieloplatformowe):**
-  - Gotowe instrukcje/receptury konfiguracji środowiska i kompilacji całego `Hollow Star OS+` na **macOS** i **Linux (Arch/CachyOS, Ubuntu/Debian)** — w tym instalacja zależności, toolchaina Rust `aarch64-unknown-none`, budowa jądra, `init`/`vfsd`/`dwm`, `.dylib`, `.dkex` oraz obrazów pod **Raspberry Pi 3B** i **Zero 2 W** (z opcją powtarzalnego środowiska w kontenerze lub skryptem bootstrapu).
+  - Gotowe instrukcje/receptury konfiguracji środowiska i kompilacji całego `Hollow Star OS Deck` na **macOS** i **Linux (Arch/CachyOS, Ubuntu/Debian)** — w tym instalacja zależności, toolchaina Rust `aarch64-unknown-none`, budowa jądra, `init`/`vfsd`/`dwm`, `.dylib`, `.dkex` oraz obrazów pod **Raspberry Pi 3B** i **Zero 2 W** (z opcją powtarzalnego środowiska w kontenerze lub skryptem bootstrapu).
 - **Deklaratywne receptury paczek `.hsapp`, `.dylib`, `.dkex` i portów (`recipes/apps/*.toml` lub `recipe.hs`):**
   - Lekki system receptur (np. opis źródła/repozytorium, zależności, flagi cross-kompilacji Cargo/CMake/Meson, łatki oraz reguły pakowania do `<App>.hsapp/{Assets,exec,icon.png}` i `Info.plist` sandboxa).
   - Jedna komenda narzędziowa (np. `./tools/build_recipe.py <nazwa>` albo subkomenda w `./delta.sh`), która pobiera/buduje wybraną aplikację lub port z Linuksa (współpracując bezpośrednio z **TBA-7**) i od razu umieszcza paczkę w obrazie systemu.
 - **Kryterium akceptacji:**
-  - Czyste środowisko Linux/macOS potrafi z pojedynczej receptury zbudować zarówno kompletny obraz testowy `Hollow Star OS+`, jak i co najmniej dwie osobne aplikacje/porty `.hsapp` w pełni powtarzalnie.
+  - Czyste środowisko Linux/macOS potrafi z pojedynczej receptury zbudować zarówno kompletny obraz testowy `Hollow Star OS Deck`, jak i co najmniej dwie osobne aplikacje/porty `.hsapp` w pełni powtarzalnie.
 
 ---
 

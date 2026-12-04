@@ -2,7 +2,7 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Hollow Star OS+ Core Utilities Suite (`/system/apps/Apps.hsapp/exec`).
+//! Hollow Star OS Deck Core Utilities Suite (`/system/apps/Apps.hsapp/exec`).
 //!
 //! Renders inside the compositor-provided `Shm` canvas via `libdelta_ui`:
 //! `arg = 0` Sys Info | `1` Markdown Notes | `2` File Explorer |

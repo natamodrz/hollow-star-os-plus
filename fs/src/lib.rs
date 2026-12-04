@@ -387,7 +387,7 @@ impl VfsRouter {
         match name {
             "version" => Some(
                 concat!(
-                    "Hollow Star OS+ v",
+                    "Hollow Star OS Deck v",
                     env!("CARGO_PKG_VERSION"),
                     " (Delta Kernel / AArch64)\n"
                 )

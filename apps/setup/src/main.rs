@@ -312,8 +312,8 @@ fn render_setup(
         36,
         tr(
             lang,
-            "Hollow Star OS+ - 1st Setup",
-            "Hollow Star OS+ - Konfiguracja",
+            "Hollow Star OS Deck - 1st Setup",
+            "Hollow Star OS Deck - Konfiguracja",
         ),
         TEXT,
         1,
@@ -363,7 +363,7 @@ fn render_setup(
             c.draw_text(
                 68,
                 226,
-                "[2] Polski             - System Hollow Star OS+ po polsku",
+                "[2] Polski             - System Hollow Star OS Deck po polsku",
                 if lang == Lang::Pl { ACCENT } else { TEXT },
             );
 

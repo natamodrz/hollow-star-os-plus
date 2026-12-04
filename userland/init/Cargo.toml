@@ -3,7 +3,7 @@ name = "init"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "First EL0 userspace process for Hollow Star OS+"
+description = "First EL0 userspace process for Hollow Star OS Deck"
 
 [[bin]]
 name = "init"

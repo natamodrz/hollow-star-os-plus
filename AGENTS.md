@@ -1,7 +1,7 @@
-# Hollow Star OS+ — Project Context (Delta Microkernel in Rust)
+# Hollow Star OS Deck — Project Context (Delta Microkernel in Rust)
 
 ## Vision & Design Principles
-**Hollow Star OS+** is a modular, Unix-like operating system written in **Rust** (`no_std` kernel + modular userspace).
+**Hollow Star OS Deck** is a modular, Unix-like operating system written in **Rust** (`no_std` kernel + modular userspace).
 - **Kernel Name:** **Delta Kernel** (strict microkernel architecture).
 - **Primary Development Target:** Raspberry Pi 3B (`aarch64-unknown-none`, BCM2837, 4x Cortex-A53, 1 GB RAM) + **QEMU `raspi3b`** for automated testing.
 - **Secondary / Future Target:** Raspberry Pi Zero 2 W (`raspi02w`, RP3A0 / BCM2837, 4x Cortex-A53, 512 MB RAM, microSD, CYW43439) and other ARM64/RISC-V SBCs.

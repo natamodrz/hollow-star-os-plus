@@ -3,7 +3,7 @@ name = "kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Delta Kernel — modular microkernel for Hollow Star OS+"
+description = "Delta Kernel — modular microkernel for Hollow Star OS Deck"
 
 [[bin]]
 name = "kernel"

@@ -1,4 +1,4 @@
-//! DeltaFS (v1, v2 with growth groups) — BeOS BFS-inspired journaling filesystem for Hollow Star OS+.
+//! DeltaFS (v1, v2 with growth groups) — BeOS BFS-inspired journaling filesystem for Hollow Star OS Deck.
 //!
 //! Layout (`4096`-byte blocks, `8` sectors/block):
 //! - Block `0`: Superblock (`DELTAFS1`, CRC32-verified, partition role `System`/`User`, volume label)

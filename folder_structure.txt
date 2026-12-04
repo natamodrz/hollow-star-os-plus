@@ -1,4 +1,4 @@
-hollow-star-os-plus/
+hollow-star-os-deck/
 ├── AGENTS.md                 # Stały kontekst projektu dla Google Antigravity
 ├── Cargo.toml                # Workspace (no_std dla kernela/HAL, std/custom dla userlandu)
 ├── LICENSE                   # Licencja GNU GPL v3.0

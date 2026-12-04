@@ -1,4 +1,4 @@
-name: CI & Release (Hollow Star OS+)
+name: CI & Release (Hollow Star OS Deck)
 
 on:
   push:
@@ -48,14 +48,14 @@ jobs:
           else
             VER="${GITHUB_REF_NAME}-$(git rev-parse --short HEAD)"
           fi
-          cp target/kernel8.img "build/ci-images/hollow-star-os-plus-raspi3b-${VER}.img"
+          cp target/kernel8.img "build/ci-images/hollow-star-os-deck-raspi3b-${VER}.img"
           (cd build/ci-images && sha256sum *.img > SHA256SUMS.txt)
           ls -lh build/ci-images
 
       - name: Upload built images as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: hollow-star-os-plus-images
+          name: hollow-star-os-deck-images
           path: build/ci-images/*
           if-no-files-found: error
 
@@ -71,12 +71,12 @@ jobs:
       - name: Download verified board images
         uses: actions/download-artifact@v4
         with:
-          name: hollow-star-os-plus-images
+          name: hollow-star-os-deck-images
           path: build/release-assets
 
       - name: Create GitHub Release with board images
         uses: softprops/action-gh-release@v2
         with:
-          name: "Hollow Star OS+ ${{ github.ref_name }}"
+          name: "Hollow Star OS Deck ${{ github.ref_name }}"
           generate_release_notes: true
           files: build/release-assets/*

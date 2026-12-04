@@ -1,6 +1,6 @@
 #![no_std]
 
-//! Shared UI library for modular Hollow Star OS+ `.hsapp` applications and the Cyberdeck/PDA Compositor.
+//! Shared UI library for modular Hollow Star OS Deck `.hsapp` applications and the Cyberdeck/PDA Compositor.
 
 pub extern crate libdelta;
 pub use libdelta::delta_abi;

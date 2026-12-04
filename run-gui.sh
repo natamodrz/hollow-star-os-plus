@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Hollow Star OS+ — Interactive Graphical QEMU Runner (Graphics + USB Keyboard + Audio + USB-Net)
+# Hollow Star OS Deck — Interactive Graphical QEMU Runner (Graphics + USB Keyboard + Audio + USB-Net)
 # Usage:
 #   ./run-gui.sh             Build release image and open QEMU graphics window
 #   PROFILE=debug ./run-gui.sh
@@ -20,7 +20,7 @@ if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "[run-gui] Building Hollow Star OS+ ($PROFILE) + 3-partition SD image..."
+echo "[run-gui] Building Hollow Star OS Deck ($PROFILE) + 3-partition SD image..."
 PROFILE="$PROFILE" ./delta.sh build >/dev/null
 
 DISPLAY_DRV="default"
@@ -33,7 +33,7 @@ fi
 
 echo ""
 echo "================================================================"
-echo "  Hollow Star OS+ — Okno graficzne QEMU (640x480, Cyberdeck)"
+echo "  Hollow Star OS Deck — Okno graficzne QEMU (640x480, Cyberdeck)"
 echo "================================================================"
 echo "  Sterowanie bezpośrednio w oknie QEMU (USB HID Keyboard):"
 echo "    - Strzałki / Tab / 1-9,0 : poruszanie się i uruchamianie .hsapp"

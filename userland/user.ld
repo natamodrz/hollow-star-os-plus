@@ -1,4 +1,4 @@
-/* Linker script for AArch64 EL0 userspace ELF executables (Delta OS+). */
+/* Linker script for AArch64 EL0 userspace ELF executables (Hollow Star OS Deck). */
 
 ENTRY(_start)
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ==============================================================================
-# Hollow Star OS+ — Automated Local Hardware Test Image Builder & SD Flasher
+# Hollow Star OS Deck — Automated Local Hardware Test Image Builder & SD Flasher
 # - Auto-detects host OS (macOS / Linux)
 # - Builds kernel, EL0 userland, .dkex/.dylib, and 3-partition SD .img in target/
 # - Lists all host disks safely and lets you select which disk/SD card to flash
@@ -82,14 +82,15 @@ if [ "$LIST_ONLY" = "1" ]; then
 fi
 
 echo "=================================================================="
-echo "  Hollow Star OS+ — Kreator i Flasher Obrazu Karty microSD"
+echo "  Hollow Star OS Deck — Kreator i Flasher Obrazu Karty microSD"
 echo "  Wykryty system: $OS_LABEL"
 echo "=================================================================="
 
 # Ask at the very start whether to delete an already-built test image and rebuild a fresh one.
 if [ -t 0 ] && [ -t 1 ] && [ "$NO_FLASH" = "0" ] && [ "$BOARD_SET" = "0" ] && [ -z "$TARGET_DISK" ]; then
   EXISTING_IMGS=()
-  for f in target/hollow-star-os-plus-*-hw-test.img; do
+  # hollow-star-os-plus-*: images built before the project was renamed (v0.8.3).
+  for f in target/hollow-star-os-deck-*-hw-test.img target/hollow-star-os-plus-*-hw-test.img; do
     if [ -f "$f" ]; then
       EXISTING_IMGS+=("$f")
     fi
@@ -169,7 +170,7 @@ elif [ "$UART" != "pl011" ]; then
 fi
 
 if [ -z "$OUT_IMG" ]; then
-  OUT_IMG="target/hollow-star-os-plus-${BOARD}-${UART}-hw-test.img"
+  OUT_IMG="target/hollow-star-os-deck-${BOARD}-${UART}-hw-test.img"
 fi
 
 echo ""
